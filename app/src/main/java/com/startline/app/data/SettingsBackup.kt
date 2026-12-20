@@ -12,10 +12,11 @@ object SettingsBackup {
     const val VERSION = 1
 
     /**
-     * @param includeKeys включать ли API-ключи. По умолчанию включаются,
-     * иначе в файле остаются пустые поля и восстановление настроек неполное.
+     * @param includeKeys включать ли API-ключи. По умолчанию НЕ включаются:
+     * файл резервной копии лежит на диске в открытом виде, поэтому записывать в него
+     * ключи можно только по явному выбору пользователя (с предупреждением в UI).
      */
-    fun exportJson(profile: Profile, includeKeys: Boolean = true, now: Instant = Instant.now()): String {
+    fun exportJson(profile: Profile, includeKeys: Boolean = false, now: Instant = Instant.now()): String {
         val root = JSONObject()
         root.put("version", VERSION)
         root.put("exportedAt", now.toString())
@@ -39,6 +40,7 @@ object SettingsBackup {
         root.put("strengthEveryWeeks", profile.strengthEveryWeeks)
         root.put("aiBaseUrl", profile.aiBaseUrl)
         root.put("aiModel", profile.aiModel)
+        root.put("aiAnonymize", profile.aiAnonymize)
         if (includeKeys) {
             root.put("intervalsKey", profile.intervalsKey)
             root.put("aiKey", profile.aiKey)
@@ -85,14 +87,15 @@ object SettingsBackup {
             ftpWatts = intOrNull("ftpWatts"),
             intervalsId = root.optString("intervalsId", "0").ifBlank { "0" },
             intervalsKey = root.optString("intervalsKey"),
-            trainingDays = intOrNull("trainingDays") ?: 6,
-            longRunDay = intOrNull("longRunDay") ?: 6,
-            highIntensityDay = intOrNull("highIntensityDay") ?: 2,
-            strengthDay = intOrNull("strengthDay") ?: 4,
-            strengthEveryWeeks = intOrNull("strengthEveryWeeks") ?: 1,
+            trainingDays = (intOrNull("trainingDays") ?: 6).coerceIn(1, 7),
+            longRunDay = (intOrNull("longRunDay") ?: 6).coerceIn(1, 7),
+            highIntensityDay = (intOrNull("highIntensityDay") ?: 2).coerceIn(1, 7),
+            strengthDay = (intOrNull("strengthDay") ?: 4).coerceIn(1, 7),
+            strengthEveryWeeks = (intOrNull("strengthEveryWeeks") ?: 1).coerceIn(1, 4),
             aiBaseUrl = root.optString("aiBaseUrl").ifBlank { "https://openrouter.ai/api/v1" },
             aiModel = root.optString("aiModel").ifBlank { "deepseek/deepseek-chat-v3-0324:free" },
             aiKey = root.optString("aiKey"),
+            aiAnonymize = if (root.has("aiAnonymize")) root.optBoolean("aiAnonymize", true) else true,
         )
     }
 }

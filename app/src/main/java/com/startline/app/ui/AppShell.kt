@@ -1,11 +1,16 @@
 package com.startline.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.DirectionsRun
+import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Person
@@ -27,12 +32,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.startline.app.AppViewModel
 import com.startline.app.ui.settings.AboutScreen
+import com.startline.app.ui.settings.AiSettingsScreen
 import com.startline.app.ui.settings.MailSettingsScreen
 import com.startline.app.ui.settings.SettingsBackupScreen
 import com.startline.app.ui.settings.TrainingScheduleScreen
@@ -40,7 +48,23 @@ import com.startline.app.ui.settings.TrainingScheduleScreen
 private data class TabItem(val label: String, val icon: ImageVector)
 
 @Composable
-fun StartLineApp(vm: AppViewModel) {
+fun StartLineApp(vm: AppViewModel, onUnlockRequest: () -> Unit = {}) {
+    if (!vm.unlocked) {
+        LaunchedEffect(Unit) { onUnlockRequest() }
+        LockedScreen(onUnlock = onUnlockRequest, onLogout = { vm.logout() })
+        return
+    }
+    if (vm.booting) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Bg),
+            contentAlignment = Alignment.Center,
+        ) {
+            LoadingBlock()
+        }
+        return
+    }
     if (vm.user == null) {
         AuthScreen(vm)
         return
@@ -50,6 +74,30 @@ fun StartLineApp(vm: AppViewModel) {
         return
     }
     MainShell(vm)
+}
+
+@Composable
+private fun LockedScreen(onUnlock: () -> Unit, onLogout: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Bg)
+            .padding(horizontal = 28.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("StartLine", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Приложение заблокировано. Подтвердите личность владельца устройства, чтобы продолжить.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextSecondary,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(20.dp))
+        PrimaryButton("Разблокировать", onClick = onUnlock)
+        GhostButton("Выйти из аккаунта", onClick = onLogout)
+    }
 }
 
 @Composable
@@ -63,6 +111,7 @@ private fun MainShell(vm: AppViewModel) {
     var showWatches by rememberSaveable { mutableStateOf(false) }
     var showBackup by rememberSaveable { mutableStateOf(false) }
     var showMail by rememberSaveable { mutableStateOf(false) }
+    var showAiSettings by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
 
@@ -77,7 +126,7 @@ private fun MainShell(vm: AppViewModel) {
 
     val tabs = listOf(
         TabItem("Обзор", Icons.Filled.Home),
-        TabItem("Тренировки", Icons.Filled.DirectionsRun),
+        TabItem("Тренировки", Icons.AutoMirrored.Filled.DirectionsRun),
         TabItem("Календарь", Icons.Filled.CalendarMonth),
         TabItem("Модель", Icons.Filled.Insights),
         TabItem("Профиль", Icons.Filled.Person),
@@ -96,7 +145,7 @@ private fun MainShell(vm: AppViewModel) {
             }
         },
         bottomBar = {
-            if (detailId == null && !showAi && !showSchedule && !showAbout && !showTaper && !showWatches && !showBackup && !showMail) {
+            if (detailId == null && !showAi && !showAiSettings && !showSchedule && !showAbout && !showTaper && !showWatches && !showBackup && !showMail) {
                 NavigationBar(containerColor = SurfaceDark, tonalElevation = 0.dp) {
                     tabs.forEachIndexed { index, item ->
                         NavigationBarItem(
@@ -145,12 +194,10 @@ private fun MainShell(vm: AppViewModel) {
                     AiScreen(
                         vm = vm,
                         onBack = { showAi = false },
-                        onOpenProfile = {
-                            showAi = false
-                            tab = 4
-                        },
+                        onOpenAiSettings = { showAi = false; showAiSettings = true },
                     )
                 }
+                showAiSettings -> AiSettingsScreen(vm = vm, onBack = { showAiSettings = false })
                 showSchedule -> TrainingScheduleScreen(vm = vm, onBack = { showSchedule = false })
                 showAbout -> AboutScreen(vm = vm, onBack = { showAbout = false })
                 showTaper -> TaperScreen(
@@ -187,6 +234,7 @@ private fun MainShell(vm: AppViewModel) {
                     onOpenWatches = { showWatches = true },
                     onOpenBackup = { showBackup = true },
                     onOpenMail = { showMail = true },
+                    onOpenAiSettings = { showAiSettings = true },
                 )
             }
         }

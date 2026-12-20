@@ -20,6 +20,14 @@ if (mailPropertiesFile.exists()) {
     mailPropertiesFile.inputStream().use { mailProperties.load(it) }
 }
 
+// Учётные данные OAuth-приложений часов (выдаются производителями после регистрации)
+// читаются из watch.properties (не коммитится), чтобы секреты не попадали в исходники.
+val watchProperties = Properties()
+val watchPropertiesFile = rootProject.file("watch.properties")
+if (watchPropertiesFile.exists()) {
+    watchPropertiesFile.inputStream().use { watchProperties.load(it) }
+}
+
 fun quoted(value: String): String = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 android {
@@ -29,9 +37,9 @@ android {
     defaultConfig {
         applicationId = "com.startline.app"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 104
-        versionName = "1.0.4"
+        targetSdk = 35
+        versionCode = 106
+        versionName = "1.0.6"
         resourceConfigurations += listOf("ru")
 
         buildConfigField("String", "MAIL_HOST", quoted(mailProperties.getProperty("host", "")))
@@ -40,6 +48,15 @@ android {
         buildConfigField("String", "MAIL_PASSWORD", quoted(mailProperties.getProperty("password", "")))
         buildConfigField("String", "MAIL_FROM", quoted(mailProperties.getProperty("from", "")))
         buildConfigField("boolean", "MAIL_STARTTLS", (mailProperties.getProperty("starttls", "true").toBoolean()).toString())
+
+        buildConfigField("String", "WATCH_AMAZFIT_CLIENT_ID", quoted(watchProperties.getProperty("amazfit.clientId", "")))
+        buildConfigField("String", "WATCH_AMAZFIT_CLIENT_SECRET", quoted(watchProperties.getProperty("amazfit.clientSecret", "")))
+        buildConfigField("String", "WATCH_GARMIN_CLIENT_ID", quoted(watchProperties.getProperty("garmin.clientId", "")))
+        buildConfigField("String", "WATCH_GARMIN_CLIENT_SECRET", quoted(watchProperties.getProperty("garmin.clientSecret", "")))
+        buildConfigField("String", "WATCH_HUAWEI_CLIENT_ID", quoted(watchProperties.getProperty("huawei.clientId", "")))
+        buildConfigField("String", "WATCH_HUAWEI_CLIENT_SECRET", quoted(watchProperties.getProperty("huawei.clientSecret", "")))
+        buildConfigField("String", "WATCH_POLAR_CLIENT_ID", quoted(watchProperties.getProperty("polar.clientId", "")))
+        buildConfigField("String", "WATCH_POLAR_CLIENT_SECRET", quoted(watchProperties.getProperty("polar.clientSecret", "")))
     }
 
     signingConfigs {
@@ -55,8 +72,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -104,8 +121,15 @@ dependencies {
     implementation("androidx.compose.material3:material3:1.3.0")
     implementation("androidx.compose.material:material-icons-extended:1.7.3")
 
+    // Сетевой слой: единый OkHttpClient (пул соединений HTTP/2, gzip, таймауты, отмена вызовов).
+    implementation("com.squareup.okhttp3:okhttp:4.12.1")
+    // Фоновая периодическая синхронизация (WorkManager).
+    implementation("androidx.work:work-runtime-ktx:2.12.0")
+
     debugImplementation("androidx.compose.ui:ui-tooling:1.7.3")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20231013")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.1")
+    testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.1")
 }

@@ -20,13 +20,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DirectionsBike
-import androidx.compose.material.icons.filled.DirectionsRun
+import androidx.compose.material.icons.automirrored.filled.DirectionsBike
+import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -154,8 +153,8 @@ fun Pill(text: String, color: Color = Lime, solid: Boolean = false) {
 fun SportIcon(sport: Sport, size: Int = 18) {
     Icon(
         imageVector = when (sport) {
-            Sport.RUN -> Icons.Filled.DirectionsRun
-            Sport.BIKE -> Icons.Filled.DirectionsBike
+            Sport.RUN -> Icons.AutoMirrored.Filled.DirectionsRun
+            Sport.BIKE -> Icons.AutoMirrored.Filled.DirectionsBike
             Sport.STRENGTH -> Icons.Filled.FitnessCenter
         },
         contentDescription = sport.label,
@@ -515,7 +514,12 @@ fun ZoneBar(
 }
 
 @Composable
-fun WorkoutRow(workout: Workout, showDate: Boolean = true, modifier: Modifier = Modifier) {
+fun WorkoutRow(
+    workout: Workout,
+    modifier: Modifier = Modifier,
+    showDate: Boolean = true,
+    completed: Boolean = false,
+) {
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -569,6 +573,10 @@ fun WorkoutRow(workout: Workout, showDate: Boolean = true, modifier: Modifier = 
             )
         }
         Spacer(Modifier.width(8.dp))
+        if (completed) {
+            Pill("выполнено", Lime)
+            Spacer(Modifier.width(6.dp))
+        }
         Text(
             Fmt.load(workout.load),
             style = MaterialTheme.typography.labelMedium,
@@ -654,12 +662,4 @@ fun RefreshAction(syncing: Boolean, onClick: () -> Unit) {
     }
 }
 
-@Composable
-fun TrendIcon(up: Boolean) {
-    Icon(
-        if (up) Icons.Filled.TrendingUp else Icons.Filled.TrendingUp,
-        null,
-        tint = if (up) Lime else Orange,
-        modifier = Modifier.size(16.dp),
-    )
-}
+

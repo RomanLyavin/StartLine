@@ -1,12 +1,9 @@
 package com.startline.app.data
 
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.IOException
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
 import java.time.LocalDate
 
 /** Результат синхронизации с одним сервисом часов. */
@@ -70,17 +67,15 @@ class WatchSync(private val oauth: WatchOAuthManager) {
     }
 
     private fun get(url: String, token: String): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 25_000
-            readTimeout = 35_000
-            setRequestProperty("Authorization", "Bearer $token")
-            setRequestProperty("Accept", "application/json")
-        }
-        try {
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() } }.orEmpty()
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .header("User-Agent", "StartLine/1.0.6")
+            .build()
+        Network.executeWithRetry(Network.client, { request }).use { response ->
+            val code = response.code
+            val body = response.body?.string().orEmpty()
             if (code !in 200..299) {
                 throw IOException(
                     when (code) {
@@ -92,8 +87,6 @@ class WatchSync(private val oauth: WatchOAuthManager) {
                 )
             }
             return body
-        } finally {
-            conn.disconnect()
         }
     }
 

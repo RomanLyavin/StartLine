@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,6 +29,7 @@ import com.startline.app.ui.CardBox
 import com.startline.app.ui.GhostButton
 import com.startline.app.ui.IconAction
 import com.startline.app.ui.Lime
+import com.startline.app.ui.Orange
 import com.startline.app.ui.PrimaryButton
 import com.startline.app.ui.ScreenHeader
 import com.startline.app.ui.SectionLabel
@@ -47,7 +48,7 @@ import java.time.ZoneId
  */
 @Composable
 fun SettingsBackupScreen(vm: AppViewModel, onBack: () -> Unit) {
-    var includeKeys by remember { mutableStateOf(true) }
+    var includeKeys by remember { mutableStateOf(false) }
     val files = vm.backupFiles()
 
     Column(
@@ -62,7 +63,7 @@ fun SettingsBackupScreen(vm: AppViewModel, onBack: () -> Unit) {
         ScreenHeader(
             title = "Резервная копия",
             subtitle = "Настройки профиля и ключи",
-            actions = { IconAction(Icons.Filled.ArrowBack, "Назад", onBack) },
+            actions = { IconAction(Icons.AutoMirrored.Filled.ArrowBack, "Назад", onBack) },
         )
 
         CardBox {
@@ -80,7 +81,16 @@ fun SettingsBackupScreen(vm: AppViewModel, onBack: () -> Unit) {
                     text = "Сохранять API-ключи",
                     selected = includeKeys,
                     onClick = { includeKeys = !includeKeys },
-                    color = Lime,
+                    color = if (includeKeys) Orange else Lime,
+                )
+            }
+            if (includeKeys) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Внимание: ключи попадут в JSON-файл открытым текстом. Храните такую копию " +
+                        "только в защищённом месте и не пересылайте её.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Orange,
                 )
             }
             Spacer(Modifier.height(12.dp))

@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,7 +39,7 @@ fun TaperScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, onOpenCalendar: 
             title = "Тейпер",
             subtitle = "Подводка к соревнованию",
             actions = {
-                if (onBack != null) IconAction(Icons.Filled.ArrowBack, "Назад", onBack)
+                if (onBack != null) IconAction(Icons.AutoMirrored.Filled.ArrowBack, "Назад", onBack)
             },
         )
         CardBox {
@@ -107,7 +107,7 @@ fun WatchConnectionsScreen(vm: AppViewModel, onBack: () -> Unit) {
         ScreenHeader(
             title = "Часы",
             subtitle = "OAuth-подключение производителей",
-            actions = { IconAction(Icons.Filled.ArrowBack, "Назад", onBack) },
+            actions = { IconAction(Icons.AutoMirrored.Filled.ArrowBack, "Назад", onBack) },
         )
         Text(
             "Подключите часы, чтобы синхронизировать тренировки. Авторизация открывается в браузере; " +
@@ -119,15 +119,27 @@ fun WatchConnectionsScreen(vm: AppViewModel, onBack: () -> Unit) {
         vm.watchConnections.forEach { connection ->
             WatchConnectionCard(
                 connection = connection,
+                configured = vm.watchConfigured(connection.provider),
+                error = vm.watchErrors[connection.provider.key],
                 onConnect = {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(vm.watchAuthUrl(connection.provider)))
-                    runCatching { context.startActivity(intent) }
+                    val url = vm.watchAuthUrl(connection.provider)
+                    if (url != null) {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                        runCatching { context.startActivity(intent) }
+                    }
                 },
                 onDisconnect = { vm.disconnectWatch(connection.provider) },
                 onSync = { vm.syncWatch(connection.provider) },
             )
             Spacer(Modifier.height(10.dp))
         }
+        Text(
+            "Провайдеры подключаются через OAuth 2.0. Пока для производителя не зарегистрировано OAuth-приложение " +
+                "(файл watch.properties), кнопка подключения недоступна. Данные из часов также можно получать " +
+                "через intervals.icu — он уже поддерживается.",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+        )
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -135,6 +147,8 @@ fun WatchConnectionsScreen(vm: AppViewModel, onBack: () -> Unit) {
 @Composable
 private fun WatchConnectionCard(
     connection: WatchConnection,
+    configured: Boolean,
+    error: String?,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onSync: () -> Unit,
@@ -162,12 +176,20 @@ private fun WatchConnectionCard(
                 color = TextSecondary,
             )
         }
+        if (!error.isNullOrBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Последняя ошибка: $error",
+                style = MaterialTheme.typography.labelSmall,
+                color = Orange,
+            )
+        }
         Spacer(Modifier.height(8.dp))
         if (connection.connected) {
             GhostButton("Загрузить тренировки", onClick = onSync)
             Spacer(Modifier.height(8.dp))
             GhostButton("Отключить", onClick = onDisconnect)
-        } else {
+        } else if (configured) {
             androidx.compose.material3.Button(
                 onClick = onConnect,
                 modifier = Modifier.fillMaxWidth().height(48.dp),
@@ -179,6 +201,12 @@ private fun WatchConnectionCard(
             ) {
                 Text("Подключить", style = MaterialTheme.typography.labelLarge)
             }
+        } else {
+            Text(
+                "OAuth-приложение производителя не настроено — подключение недоступно.",
+                style = MaterialTheme.typography.labelSmall,
+                color = Orange,
+            )
         }
     }
 }

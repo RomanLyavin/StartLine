@@ -25,6 +25,8 @@ object PlanEngine {
         races: List<Race>,
         today: LocalDate = LocalDate.now(),
         weeks: Int = 4,
+        /** Опора для календарной привязки частоты силовых (обычно today). */
+        strengthAnchorDay: LocalDate = today,
     ): List<Workout> {
         val futureRaces = races.filter { !it.date.isBefore(today) }.sortedBy { it.date }
         val targetRace = futureRaces.filter { it.priority == RacePriority.A }.minByOrNull { it.date }
@@ -213,8 +215,12 @@ object PlanEngine {
             }
 
             // --- силовая ---
-            // Ставится только в неделях, кратких настроенной частоте (пункт 1.3 плана).
-            val strengthWeekOk = w % profile.strengthEveryWeeks.coerceIn(1, 4) == 0
+            // Частота привязана к календарной неделе (от опорной даты), а не к индексу
+            // блока: пересборка плана в середине блока не сдвигает график силовых.
+            val everyWeeks = profile.strengthEveryWeeks.coerceIn(1, 4).toLong()
+            val baseWeek = Math.floorDiv(strengthAnchorDay.toEpochDay(), 7L)
+            val weekIndex = Math.floorDiv(weekStart.toEpochDay(), 7L) - baseWeek
+            val strengthWeekOk = Math.floorMod(weekIndex, everyWeeks) == 0L
             if (strengthWeekOk && phase != "Старт" && phase != "Подводка") {
                 addOn(
                     "strength", Sport.STRENGTH, "strength", "Силовая тренировка",
@@ -312,15 +318,29 @@ object PlanEngine {
      */
     private fun allocateDays(profile: Profile): Map<String, Long> {
         val trainingDays = profile.trainingDays.coerceIn(1, 7)
-        val specs = listOf(
-            "high" to (profile.highIntensityDay - 1),
-            "long" to (profile.longRunDay - 1),
-            "strength" to (profile.strengthDay - 1),
-            "bike_quality" to 4,
-            "easy" to 0,
-            "bike_endurance" to 2,
-            "bike_long" to 6,
-        ).take(trainingDays)
+        val specs = when (trainingDays) {
+            // При 1–2 тренировках в неделю не оставляем только качественную работу:
+            // основа — длительная аэробная и лёгкая, без интервалов и силовой.
+            1 -> listOf("long" to (profile.longRunDay - 1))
+            2 -> listOf(
+                "long" to (profile.longRunDay - 1),
+                "easy" to 0,
+            )
+            3 -> listOf(
+                "long" to (profile.longRunDay - 1),
+                "high" to (profile.highIntensityDay - 1),
+                "easy" to 0,
+            )
+            else -> listOf(
+                "high" to (profile.highIntensityDay - 1),
+                "long" to (profile.longRunDay - 1),
+                "strength" to (profile.strengthDay - 1),
+                "bike_quality" to 4,
+                "easy" to 0,
+                "bike_endurance" to 2,
+                "bike_long" to 6,
+            ).take(trainingDays)
+        }
 
         val used = HashSet<Long>()
         val result = LinkedHashMap<String, Long>()

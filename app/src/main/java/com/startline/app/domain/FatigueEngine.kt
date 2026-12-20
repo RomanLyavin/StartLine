@@ -38,6 +38,8 @@ data class FatigueState(
     val sleepScore: Double? = null,
     val timeline: List<DailyPoint> = emptyList(),
     val source: String = "расчёт",
+    /** false — нет ни активностей, ни wellness: риск и готовность не оцениваются. */
+    val hasData: Boolean = false,
 )
 
 /**
@@ -59,9 +61,10 @@ object FatigueEngine {
             loads[a.date] = (loads[a.date] ?: 0.0) + a.load
         }
 
+        // Старт цикла — первая активность (не старше года назад), иначе сегодня.
+        // Нет смысла подменять «первая активность сегодня» на 90 дней назад.
         val firstActivity = activities.minOfOrNull { it.date }
         val start = (firstActivity ?: today).coerceAtLeast(today.minusDays(365))
-            .takeIf { it.isBefore(today) } ?: today.minusDays(90)
 
         var ctl = 0.0
         var atl = 0.0
@@ -94,25 +97,28 @@ object FatigueEngine {
         val monotony = if (std7 > 0.5) mean7 / std7 else 0.0
         val strain = load7 * monotony
 
+        // CTL/ATL/пульс покоя/сон из wellness берём, только если запись свежая (≤ 2 дней).
+        // Иначе устаревшие значения искажали бы TSB и готовность.
         val lastWellness = wellness.filter { !it.date.isAfter(today) }.maxByOrNull { it.date }
-        val wellnessCtl = lastWellness?.ctl
-        val wellnessAtl = lastWellness?.atl
+        val freshWellness = lastWellness?.takeIf { !it.date.isBefore(today.minusDays(2)) }
+        val wellnessCtl = freshWellness?.ctl
+        val wellnessAtl = freshWellness?.atl
         val source = if (wellnessCtl != null && wellnessAtl != null) "intervals.icu" else "расчёт"
         val finalCtl = wellnessCtl ?: ctl
         val finalAtl = wellnessAtl ?: atl
         val tsb = finalCtl - finalAtl
 
         val restingBaseline = wellness
-            .filter { it.restingHr != null && it.date.isAfter(today.minusDays(30)) }
+            .filter { it.restingHr != null && !it.date.isBefore(today.minusDays(29)) && !it.date.isAfter(today) }
             .mapNotNull { it.restingHr }
             .average()
             .takeIf { !it.isNaN() }
-        val restingNow = lastWellness?.restingHr
+        val restingNow = freshWellness?.restingHr
         val restingDelta = if (restingNow != null && restingBaseline != null) {
             (restingNow - restingBaseline).toInt()
         } else null
 
-        val sleep = lastWellness?.sleepScore
+        val sleep = freshWellness?.sleepScore
 
         var readiness = 75.0 + tsb * 1.5
         if (acwr > 1.5) readiness -= 12
@@ -148,7 +154,7 @@ object FatigueEngine {
                 "Нагрузка сбалансирована. Держите недельный объём и добавляйте не больше 5–8% к прошлой неделе."
         }
 
-        val ramp = lastWellness?.rampRate ?: if (timeline.size > 8) {
+        val ramp = freshWellness?.rampRate ?: if (timeline.size > 8) {
             finalCtl - timeline[maxOf(0, timeline.size - 8)].ctl
         } else 0.0
 
@@ -172,6 +178,7 @@ object FatigueEngine {
             sleepScore = sleep,
             timeline = timeline.takeLast(120),
             source = source,
+            hasData = true,
         )
     }
 

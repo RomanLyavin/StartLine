@@ -22,8 +22,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,9 +54,11 @@ import java.time.LocalDate
 fun ActivitiesScreen(vm: AppViewModel, onOpenActivity: (String) -> Unit) {
     var filter by remember { mutableStateOf<Sport?>(null) }
     val today = LocalDate.now()
-    val filtered = vm.activitiesFor(filter)
-    val monthActivities = filtered.filter {
-        it.date.year == today.year && it.date.month == today.month
+    val filtered = remember(filter, vm.activities) {
+        if (filter == null) vm.activities else vm.activities.filter { it.sport == filter }
+    }
+    val monthActivities = remember(filtered, today) {
+        filtered.filter { it.date.year == today.year && it.date.month == today.month }
     }
     val zoneColors = listOf(TextSecondary, Cyan, Lime, Orange, Red)
 
@@ -201,7 +203,7 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Filled.ArrowBack, "Назад", tint = TextPrimary)
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = TextPrimary)
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text("Тренировка", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
@@ -227,7 +229,18 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
             style = MaterialTheme.typography.titleLarge,
             color = TextPrimary,
         )
-        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GhostButton(
+                if (activity.isRace) "Снять отметку «гонка»" else "Отметить как гонку",
+                onClick = { vm.setRaceOverride(activity.id, !activity.isRace) },
+            )
+            Text(
+                "признак можно изменить вручную",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
 
         CardBox {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -319,7 +332,7 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
                         color = TextSecondary,
                     )
                 }
-                Icon(Icons.Filled.OpenInNew, null, tint = Lime, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, null, tint = Lime, modifier = Modifier.size(18.dp))
             }
             Spacer(Modifier.height(8.dp))
             GhostButton("Открыть в intervals.icu", onClick = {

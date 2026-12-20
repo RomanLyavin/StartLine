@@ -9,12 +9,23 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** Ошибка шифрования/расшифровки секрета. */
+class SecretStoreException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
 /**
- * Шифрует API-ключи через Android Keystore (AES/GCM).
- * Если Keystore недоступен, возвращает исходную строку, чтобы приложение не теряло настройки.
+ * Шифрует API-ключи и пароли через Android Keystore (AES-256/GCM).
+ *
+ * Раньше при недоступности Keystore секрет записывался в SharedPreferences/БД
+ * как обычный Base64 с префиксом "plain:" — это фактически открытый текст.
+ * Теперь запись без шифрования запрещена: encrypt() бросает SecretStoreException,
+ * а чтение старого формата "plain:" сохранено только для миграции существующих данных
+ * (при следующем сохранении профиля/настроек значение перешифровывается).
  */
 class SecretStore {
     private val alias = "startline_secret_v1"
+
+    @Volatile
+    private var cachedKey: SecretKey? = null
 
     fun encrypt(plain: String): String {
         if (plain.isBlank()) return ""
@@ -24,14 +35,15 @@ class SecretStore {
             val iv = cipher.iv
             val encrypted = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
             Base64.encodeToString(iv + encrypted, Base64.NO_WRAP)
-        } catch (_: Exception) {
-            "plain:" + Base64.encodeToString(plain.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        } catch (e: Exception) {
+            throw SecretStoreException("Не удалось зашифровать секрет через Android Keystore", e)
         }
     }
 
     fun decrypt(stored: String): String {
         if (stored.isBlank()) return ""
         if (stored.startsWith("plain:")) {
+            // Устаревший незашифрованный формат: только чтение, для совместимости.
             return try {
                 String(Base64.decode(stored.removePrefix("plain:"), Base64.NO_WRAP), Charsets.UTF_8)
             } catch (_: Exception) {
@@ -51,9 +63,15 @@ class SecretStore {
         }
     }
 
+    @Synchronized
     private fun key(): SecretKey {
+        cachedKey?.let { return it }
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (keyStore.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        val existing = (keyStore.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.secretKey
+        if (existing != null) {
+            cachedKey = existing
+            return existing
+        }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
             KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -62,6 +80,6 @@ class SecretStore {
                 .setKeySize(256)
                 .build()
         )
-        return generator.generateKey()
+        return generator.generateKey().also { cachedKey = it }
     }
 }

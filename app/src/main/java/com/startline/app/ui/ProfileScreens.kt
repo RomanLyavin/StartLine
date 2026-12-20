@@ -39,8 +39,8 @@ fun ProfileForm(
     saveLabel: String,
     onSave: (Profile) -> Unit,
     onSaveAndSync: (Profile) -> Unit,
-    onTestAi: (Profile) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenAiSettings: (() -> Unit)? = null,
 ) {
     var name by remember(initial) { mutableStateOf(initial.name) }
     var height by remember(initial) { mutableStateOf(initial.heightCm?.toString() ?: "") }
@@ -58,9 +58,6 @@ fun ProfileForm(
     }
     var intervalsId by remember(initial) { mutableStateOf(initial.intervalsId.ifBlank { "0" }) }
     var intervalsKey by remember(initial) { mutableStateOf(initial.intervalsKey) }
-    var aiBase by remember(initial) { mutableStateOf(initial.aiBaseUrl) }
-    var aiModel by remember(initial) { mutableStateOf(initial.aiModel) }
-    var aiKey by remember(initial) { mutableStateOf(initial.aiKey) }
     var error by remember { mutableStateOf<String?>(null) }
 
     fun collect(): Profile? {
@@ -114,9 +111,6 @@ fun ProfileForm(
             ftpWatts = ftpValue,
             intervalsId = intervalsId.trim().ifBlank { "0" },
             intervalsKey = intervalsKey.trim(),
-            aiBaseUrl = aiBase.trim(),
-            aiModel = aiModel.trim(),
-            aiKey = aiKey.trim(),
         )
     }
 
@@ -226,19 +220,29 @@ fun ProfileForm(
         CardBox {
             SectionLabel("ИИ-тренер")
             Spacer(Modifier.height(8.dp))
+            val ai = com.startline.app.ai.AiCatalog.providerFor(initial.aiBaseUrl, initial.aiModel)
             Text(
-                "Работает с любым OpenAI-совместимым API: OpenRouter, Groq, Gemini (OpenAI endpoint), локальный сервер. Без ключа используется встроенный тренер.",
+                if (initial.aiKey.isNotBlank()) {
+                    "Подключено: ${ai.label}, модель ${initial.aiModel}." +
+                        if (initial.aiAnonymize) " Названия стартов в запрос не отправляются." else ""
+                } else {
+                    "Сейчас работает встроенный тренер. Подключите бесплатную или платную модель " +
+                        "(${ai.label} и другие) в настройках ИИ — ключ хранится зашифрованным."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
             )
-            Spacer(Modifier.height(10.dp))
-            Field("Базовый URL", aiBase, { aiBase = it }, placeholder = "https://openrouter.ai/api/v1")
-            Spacer(Modifier.height(10.dp))
-            Field("Модель", aiModel, { aiModel = it }, placeholder = "deepseek/deepseek-chat-v3-0324:free")
-            Spacer(Modifier.height(10.dp))
-            Field("API-ключ ИИ", aiKey, { aiKey = it }, password = true, placeholder = "необязательно")
-            Spacer(Modifier.height(10.dp))
-            GhostButton("Проверить подключение", onClick = { collect()?.let { onTestAi(it) } })
+            if (onOpenAiSettings != null) {
+                Spacer(Modifier.height(10.dp))
+                GhostButton("Настроить ИИ-тренера", onClick = onOpenAiSettings)
+            } else {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Настроить можно позже: Профиль → ИИ-тренер.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                )
+            }
         }
 
         if (error != null) {
@@ -270,6 +274,7 @@ fun ProfileScreen(
     onOpenWatches: () -> Unit = {},
     onOpenBackup: () -> Unit = {},
     onOpenMail: () -> Unit = {},
+    onOpenAiSettings: () -> Unit = {},
 ) {
     val profile = vm.profile
     if (profile == null) {
@@ -289,6 +294,46 @@ fun ProfileScreen(
                 GhostButton("Выйти", onClick = { vm.logout() })
             },
         )
+        if (!vm.emailVerified) {
+            var code by remember { mutableStateOf("") }
+            CardBox {
+                SectionLabel("Подтверждение почты")
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Почта ${vm.user?.email ?: ""} ещё не подтверждена. Запросите одноразовый код " +
+                        "(действует 10 минут) и введите его ниже.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Field(
+                        "Код из письма",
+                        code,
+                        { code = it.filter { c -> c.isDigit() }.take(6) },
+                        Modifier.weight(1f),
+                        keyboardType = KeyboardType.Number,
+                        placeholder = "6 цифр",
+                    )
+                    GhostButton(
+                        if (vm.emailBusy) "Отправка…" else "Отправить код",
+                        onClick = { vm.resendVerification() },
+                        enabled = !vm.emailBusy,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                PrimaryButton(
+                    "Подтвердить почту",
+                    onClick = { vm.verifyEmail(code) },
+                    loading = vm.emailBusy,
+                    enabled = code.length == 6,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+        }
         ProfileForm(
             initial = profile,
             email = vm.user?.email ?: "",
@@ -298,13 +343,18 @@ fun ProfileScreen(
             saveLabel = "Сохранить профиль",
             onSave = { vm.saveProfile(it) },
             onSaveAndSync = { vm.saveProfileAndSync(it) },
-            onTestAi = { vm.testAi(it) },
+            onOpenAiSettings = onOpenAiSettings,
         )
         Spacer(Modifier.height(4.dp))
         CardBox {
             SectionLabel("Настройки")
             Spacer(Modifier.height(6.dp))
             Column {
+                GhostButton("ИИ-тренер", onClick = onOpenAiSettings)
+                GhostButton(
+                    if (vm.appLockEnabled) "Блокировка приложения: включена" else "Блокировка приложения: выключена",
+                    onClick = { vm.setAppLock(!vm.appLockEnabled) },
+                )
                 GhostButton("Расписание тренировок", onClick = onOpenSchedule)
                 GhostButton("Тейпер", onClick = onOpenTaper)
                 GhostButton("Часы", onClick = onOpenWatches)
@@ -349,7 +399,6 @@ fun OnboardingScreen(vm: AppViewModel) {
             saveLabel = "Сохранить и начать",
             onSave = { vm.saveProfile(it, markOnboarded = true) },
             onSaveAndSync = { vm.saveProfileAndSync(it) },
-            onTestAi = { vm.testAi(it) },
         )
         GhostButton("Настроить позже", onClick = { vm.skipOnboarding() })
         Spacer(Modifier.height(28.dp))

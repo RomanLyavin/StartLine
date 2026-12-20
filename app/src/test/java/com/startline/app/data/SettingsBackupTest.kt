@@ -33,10 +33,19 @@ class SettingsBackupTest {
 
     @Test
     fun roundTripKeepsAllFields() {
-        val json = SettingsBackup.exportJson(profile)
+        val json = SettingsBackup.exportJson(profile, includeKeys = true)
         val restored = SettingsBackup.importJson(json)
         // В копии нет идентификатора пользователя — он берётся из текущей сессии.
         assertEquals(profile.copy(userId = 0), restored)
+    }
+
+    @Test
+    fun defaultExportDoesNotLeakKeys() {
+        val restored = SettingsBackup.importJson(SettingsBackup.exportJson(profile))
+        assertEquals("", restored.intervalsKey)
+        assertEquals("", restored.aiKey)
+        assertEquals(profile.name, restored.name)
+        assertEquals(profile.aiModel, restored.aiModel)
     }
 
     @Test
@@ -50,7 +59,7 @@ class SettingsBackupTest {
 
     @Test
     fun importKeepsScheduleDays() {
-        val restored = SettingsBackup.importJson(SettingsBackup.exportJson(profile))
+        val restored = SettingsBackup.importJson(SettingsBackup.exportJson(profile, includeKeys = true))
         assertEquals(5, restored.trainingDays)
         assertEquals(4, restored.strengthDay)
     }
@@ -58,8 +67,16 @@ class SettingsBackupTest {
     @Test
     fun importKeepsStrengthFrequency() {
         val withFrequency = profile.copy(strengthEveryWeeks = 2)
-        val restored = SettingsBackup.importJson(SettingsBackup.exportJson(withFrequency))
+        val restored = SettingsBackup.importJson(SettingsBackup.exportJson(withFrequency, includeKeys = true))
         assertEquals(2, restored.strengthEveryWeeks)
+    }
+
+    @Test
+    fun importClampsOutOfRangeSchedule() {
+        val json = """{"version":1,"trainingDays":99,"strengthEveryWeeks":0}"""
+        val restored = SettingsBackup.importJson(json)
+        assertEquals(7, restored.trainingDays)
+        assertEquals(1, restored.strengthEveryWeeks)
     }
 
     @Test
@@ -79,5 +96,14 @@ class SettingsBackupTest {
     fun exportContainsTimestamp() {
         val json = SettingsBackup.exportJson(profile, now = Instant.parse("2026-11-24T12:00:00Z"))
         assertTrue(json.contains("2026-11-24T12:00:00Z"))
+    }
+
+    @Test
+    fun anonymizationSettingRoundTrips() {
+        val disabled = profile.copy(aiAnonymize = false)
+        val restored = SettingsBackup.importJson(SettingsBackup.exportJson(disabled, includeKeys = true))
+        assertEquals(false, restored.aiAnonymize)
+        val defaultJson = """{"version":1,"name":"Roman"}"""
+        assertEquals(true, SettingsBackup.importJson(defaultJson).aiAnonymize)
     }
 }

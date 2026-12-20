@@ -13,10 +13,16 @@ object RaceFlags {
         "гонка", "старт", "соревнование",
     )
 
+    /**
+     * Только достаточно однозначные маркеры. Раньше сюда входили "10k", "5k",
+     * "race", "racing", "event", "cx " — обычные тренировки вроде «10k easy run»
+     * или «event simulation» ошибочно помечались как гонка. Теперь сомнительные
+     * случаи решает пользователь (ручная отметка в карточке активности).
+     */
     private val nameMarkers = listOf(
-        "гонка", "старт", "соревнование", "забег", "марафон", "полумарафон",
-        "race", "racing", "event", "competition", "marathon", "half marathon",
-        "10k", "5k", "triathlon", "duathlon", "time trial", "crit", "xco", "cx ",
+        "гонка", "соревнование", "забег", "марафон", "полумарафон", "критериум",
+        "marathon", "time trial", "triathlon", "duathlon", "parkrun", "ultra marathon",
+        "crit race",
     )
 
     /**

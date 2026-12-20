@@ -10,7 +10,11 @@
 local.properties
 keystore.properties
 mail.properties
+watch.properties
 *.jks
+*.keystore
+*.apk
+*.aab
 app/build/
 app/src/main/java/com/startline/app/BuildConfig.java
 release-notes.md

@@ -47,15 +47,17 @@ fun MailSettingsScreen(vm: AppViewModel, onBack: () -> Unit) {
     var host by remember { mutableStateOf(current.host) }
     var port by remember { mutableStateOf(current.port.toString()) }
     var user by remember { mutableStateOf(current.user) }
-    var password by remember { mutableStateOf(current.password) }
+    // Сохранённый пароль не держим в состоянии экрана: поле пустое = «не менять».
+    var password by remember { mutableStateOf("") }
     var from by remember { mutableStateOf(current.from) }
     var starttls by remember { mutableStateOf(current.useStartTls) }
 
+    val effectivePassword = if (password.isEmpty()) current.password else password
     val config = MailConfig(
         host = host.trim(),
         port = port.toIntOrNull() ?: 587,
         user = user.trim(),
-        password = password,
+        password = effectivePassword,
         from = from.trim(),
         useStartTls = starttls,
     )
@@ -79,9 +81,23 @@ fun MailSettingsScreen(vm: AppViewModel, onBack: () -> Unit) {
             SectionLabel("Сервер")
             Spacer(Modifier.height(8.dp))
             Field("Сервер", host, { host = it }, placeholder = "smtp.example.com")
-            Field("Порт", port, { port = it }, keyboardType = KeyboardType.Number, placeholder = "587")
+            Field(
+                "Порт",
+                port,
+                { port = it.filter { c -> c.isDigit() } },
+                keyboardType = KeyboardType.Number,
+                placeholder = "587",
+                supporting = "587 — STARTTLS, 465 — SMTPS (TLS сразу). Без TLS отправка пароля запрещена.",
+            )
             Field("Логин", user, { user = it }, placeholder = "bot@example.com")
-            Field("Пароль", password, { password = it }, password = true, placeholder = "пароль приложения")
+            Field(
+                "Пароль (новый, если меняете)",
+                password,
+                { password = it },
+                password = true,
+                placeholder = if (current.password.isNotBlank()) "пароль сохранён — оставьте пустым" else "пароль приложения",
+                supporting = "Сохранённый пароль не отображается; пустое поле — оставить прежний.",
+            )
             Field("Отправитель", from, { from = it }, keyboardType = KeyboardType.Email)
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -90,8 +106,11 @@ fun MailSettingsScreen(vm: AppViewModel, onBack: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             PrimaryButton("Сохранить", onClick = { vm.saveMailSettings(config) })
             GhostButton(
-                "Отправить тестовое письмо",
-                onClick = { vm.sendTestMail() },
+                "Сохранить и отправить тестовое письмо",
+                onClick = {
+                    vm.saveMailSettings(config)
+                    vm.sendTestMail(config)
+                },
                 enabled = config.isConfigured,
             )
         }

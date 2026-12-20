@@ -51,6 +51,7 @@ enum class RacePriority(val key: String, val label: String, val hint: String) {
 data class User(
     val id: Long,
     val email: String,
+    val emailVerified: Boolean = true,
 )
 
 data class Profile(
@@ -78,6 +79,8 @@ data class Profile(
     val aiBaseUrl: String = "https://openrouter.ai/api/v1",
     val aiModel: String = "deepseek/deepseek-chat-v3-0324:free",
     val aiKey: String = "",
+    /** Не отправлять в ИИ названия стартов и прочие имена (обезличивание запроса). */
+    val aiAnonymize: Boolean = true,
 ) {
     val isFilled: Boolean
         get() = name.isNotBlank() && weightKg != null && hrMaxRun != null && hrRest != null &&

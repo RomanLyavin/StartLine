@@ -29,4 +29,13 @@ class RaceFlagsTest {
     fun explicitFlagWins() {
         assertTrue(RaceFlags.isRace("Run", "Лёгкая", explicitFlag = true))
     }
+
+    @Test
+    fun genericTrainingNamesAreNotRace() {
+        assertFalse(RaceFlags.isRace("Run", "10k easy run"))
+        assertFalse(RaceFlags.isRace("Run", "5k intervals"))
+        assertFalse(RaceFlags.isRace("Run", "event simulation"))
+        assertFalse(RaceFlags.isRace("Run", "race pace intervals"))
+        assertFalse(RaceFlags.isRace("Ride", "cx skills training"))
+    }
 }

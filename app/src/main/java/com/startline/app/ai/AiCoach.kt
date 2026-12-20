@@ -6,16 +6,19 @@ import com.startline.app.data.Profile
 import com.startline.app.data.Race
 import com.startline.app.data.Sport
 import com.startline.app.data.Workout
+import com.startline.app.data.Network
+import com.startline.app.data.RetryPolicy
 import com.startline.app.domain.AthleteModel
 import com.startline.app.domain.FatigueState
 import com.startline.app.domain.RiskLevel
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.IOException
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
+import java.net.URI
 
 data class AiResult(
     val text: String,
@@ -42,6 +45,7 @@ object AiPrompt {
         races: List<Race>,
         workouts: List<Workout>,
         today: java.time.LocalDate,
+        anonymize: Boolean = true,
     ): String = buildString {
         appendLine("Дата: $today")
         appendLine("Профиль: ${profile.sexLabel()}, ${profile.age ?: "?"} лет, рост ${profile.heightCm ?: "?"} см, вес ${profile.weightKg ?: "?"} кг.")
@@ -69,7 +73,8 @@ object AiPrompt {
         } else {
             appendLine("Календарь стартов:")
             races.filter { !it.date.isBefore(today) }.take(8).forEach {
-                appendLine("- ${it.date} ${it.name} (${it.sport.label}), приоритет ${it.priority.key}, осталось ${it.daysLeft(today)} дн.")
+                val raceLabel = if (anonymize) "Старт ${it.priority.key}" else it.name
+                appendLine("- ${it.date} $raceLabel (${it.sport.label}), приоритет ${it.priority.key}, осталось ${it.daysLeft(today)} дн.")
             }
         }
         appendLine()
@@ -84,65 +89,144 @@ object AiPrompt {
     private fun Profile.sexLabel(): String = if (sex == "F") "женщина" else "мужчина"
 }
 
-/** Клиент для OpenAI-совместимых API: OpenRouter, Groq, Gemini (OpenAI endpoint), локальные серверы. */
-class AiClient {
+/**
+ * Клиент для OpenAI-совместимых API: Gemini (OpenAI endpoint), OpenRouter, Groq,
+ * DeepSeek, Cerebras, OpenAI и собственных HTTPS-endpoint'ов.
+ * Ключ передаётся только по HTTPS: незашифрованные адреса отклоняются.
+ * Повторы при 429/5xx уважают Retry-After; текущий запрос можно отменить cancel().
+ */
+class AiClient(private val http: OkHttpClient = Network.aiClient) {
+    @Volatile
+    private var activeCall: Call? = null
+
+    @Volatile
+    private var cancelled = false
+
+    fun cancel() {
+        cancelled = true
+        activeCall?.cancel()
+    }
+
     fun chat(baseUrl: String, model: String, apiKey: String, system: String, user: String): String {
-        if (apiKey.isBlank()) throw IOException("Не задан API-ключ ИИ")
-        if (model.isBlank()) throw IOException("Не задана модель ИИ")
-        val url = baseUrl.trim().trimEnd('/') + "/chat/completions"
-        val body = JSONObject().apply {
-            put("model", model)
-            put("temperature", 0.4)
-            put("max_tokens", 900)
-            put(
-                "messages",
-                JSONArray().apply {
-                    put(JSONObject().put("role", "system").put("content", system))
-                    put(JSONObject().put("role", "user").put("content", user))
-                }
-            )
-        }
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 25_000
-            readTimeout = 90_000
-            doOutput = true
-            setRequestProperty("Authorization", "Bearer $apiKey")
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("Accept", "application/json")
-        }
         try {
-            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.let { s ->
-                BufferedReader(InputStreamReader(s, Charsets.UTF_8)).use { it.readText() }
-            }.orEmpty()
-            if (code !in 200..299) {
-                val detail = runCatching {
-                    JSONObject(text).optJSONObject("error")?.optString("message")
-                }.getOrNull() ?: text.take(240)
-                throw IOException("ИИ вернул ошибку $code: $detail")
+            AiCatalog.validateBaseUrl(baseUrl)?.let { throw IOException(it) }
+            if (model.isBlank()) throw IOException("Не задана модель ИИ")
+            val url = AiCatalog.normalizeBaseUrl(baseUrl) + "/chat/completions"
+            val body = JSONObject().apply {
+                put("model", model.trim())
+                put("temperature", 0.4)
+                put("max_tokens", 900)
+                put(
+                    "messages",
+                    JSONArray().apply {
+                        put(JSONObject().put("role", "system").put("content", system))
+                        put(JSONObject().put("role", "user").put("content", user))
+                    }
+                )
+            }.toString()
+            val factory = {
+                requestBuilder(url, apiKey)
+                    .post(body.toRequestBody(Network.mediaJson))
+                    .build()
             }
-            val json = JSONObject(text)
-            val content = json.optJSONArray("choices")
-                ?.optJSONObject(0)
-                ?.optJSONObject("message")
-                ?.optString("content")
-                .orEmpty()
+            val (code, text) = execute(factory)
+            if (code !in 200..299) throw IOException("ИИ вернул ошибку $code: ${errorDetail(text)}")
+            val content = runCatching {
+                JSONObject(text).optJSONArray("choices")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("message")
+                    ?.optString("content")
+                    .orEmpty()
+            }.getOrDefault("")
             if (content.isBlank()) throw IOException("ИИ вернул пустой ответ")
             return content.trim()
-        } catch (e: IOException) {
-            throw e
         } catch (e: Exception) {
+            if (e is IOException) throw e
             throw IOException("Не удалось обратиться к ИИ: ${e.message}", e)
-        } finally {
-            conn.disconnect()
+        }
+    }
+
+    /** Загружает список моделей провайдера через GET {baseUrl}/models. */
+    fun listModels(baseUrl: String, apiKey: String, providerId: String = "custom"): List<AiModelPreset> {
+        try {
+            AiCatalog.validateBaseUrl(baseUrl)?.let { throw IOException(it) }
+            val url = AiCatalog.normalizeBaseUrl(baseUrl) + "/models"
+            val factory = { requestBuilder(url, apiKey).get().build() }
+            val (code, text) = execute(factory)
+            if (code !in 200..299) throw IOException("Сервис вернул ошибку $code: ${errorDetail(text)}")
+            return AiCatalog.parseModelList(providerId, text)
+        } catch (e: Exception) {
+            if (e is IOException) throw e
+            throw IOException("Не удалось загрузить список моделей: ${e.message}", e)
         }
     }
 
     fun ping(baseUrl: String, model: String, apiKey: String): String =
         chat(baseUrl, model, apiKey, "Ты отвечаешь кратко.", "Ответь одним словом: готов")
+
+    private fun requestBuilder(url: String, apiKey: String): Request.Builder {
+        val builder = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("User-Agent", "StartLine/1.0.6")
+        if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer ${apiKey.trim()}")
+        val host = runCatching { URI(url).host }.getOrNull().orEmpty().lowercase()
+        if (host.endsWith("openrouter.ai")) {
+            builder.header("HTTP-Referer", "https://github.com/RomanLyavin/StartLine")
+            builder.header("X-Title", "StartLine")
+        }
+        return builder
+    }
+
+    /** Выполняет запрос с отслеживанием активного Call и повторами 429/5xx. */
+    private fun execute(requestFactory: () -> Request): Pair<Int, String> {
+        var attempt = 0
+        while (true) {
+            if (cancelled) throw IOException("Запрос к ИИ отменён")
+            val call = http.newCall(requestFactory())
+            activeCall = call
+            var retryDelay: Long? = null
+            try {
+                val response = call.execute()
+                try {
+                    val code = response.code
+                    val text = response.body?.string().orEmpty()
+                    val delay = RetryPolicy.delayMs(attempt, code, response.header("Retry-After"))
+                    if (delay == null || cancelled || attempt >= RetryPolicy.MAX_ATTEMPTS - 1) {
+                        return code to text
+                    }
+                    retryDelay = delay
+                } finally {
+                    response.close()
+                }
+            } catch (e: IOException) {
+                if (call.isCanceled() || cancelled) throw IOException("Запрос к ИИ отменён", e)
+                throw e
+            } finally {
+                if (activeCall === call) activeCall = null
+            }
+            if (cancelled) throw IOException("Запрос к ИИ отменён")
+            val sleepMs = retryDelay ?: 0L
+            if (sleepMs > 0L) {
+                try {
+                    Thread.sleep(sleepMs)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IOException("Запрос к ИИ отменён", e)
+                }
+            }
+            attempt++
+        }
+    }
+
+    private fun errorDetail(text: String): String {
+        val raw = runCatching {
+            val json = JSONObject(text)
+            json.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+                ?: json.optString("message").takeIf { it.isNotBlank() }
+        }.getOrNull() ?: text
+        return raw.replace(Regex("[\\r\\n\\t]+"), " ").trim().take(200)
+    }
 }
 
 /** Локальный тренер: работает без внешних сервисов. */

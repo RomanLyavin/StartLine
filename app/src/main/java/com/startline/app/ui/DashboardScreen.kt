@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.startline.app.AppViewModel
 import com.startline.app.data.Fmt
 import com.startline.app.data.Sport
+import com.startline.app.domain.PlanMatcher
 import com.startline.app.domain.RiskLevel
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -55,14 +57,19 @@ fun DashboardScreen(
     val fatigue = vm.fatigue
     val today = LocalDate.now()
     val name = profile.name.ifBlank { vm.user?.email?.substringBefore("@") ?: "атлет" }
-    val futureRaces = vm.races.filter { !it.date.isBefore(today) }
+    val futureRaces = remember(vm.races, today) { vm.races.filter { !it.date.isBefore(today) } }
     val nextRace = futureRaces.filter { it.priority.key == "A" }.minByOrNull { it.date }
         ?: futureRaces.minByOrNull { it.date }
-    val weekStart = today.with(DayOfWeek.MONDAY)
-    val weekEnd = weekStart.plusDays(6)
-    val weekWorkouts = vm.workouts.filter { !it.date.isBefore(weekStart) && !it.date.isAfter(weekEnd) }
+    val weekStart = remember(today) { today.with(DayOfWeek.MONDAY) }
+    val weekEnd = remember(weekStart) { weekStart.plusDays(6) }
+    val weekWorkouts = remember(vm.workouts, weekStart, weekEnd) {
+        vm.workouts.filter { !it.date.isBefore(weekStart) && !it.date.isAfter(weekEnd) }
+    }
     val weekLoad = weekWorkouts.sumOf { it.load }
-    val last7 = vm.activities.filter { !it.date.isBefore(today.minusDays(6)) }
+    val last7 = remember(vm.activities, today) {
+        vm.activities.filter { !it.date.isBefore(today.minusDays(6)) }
+    }
+    val completion = remember(vm.workouts, vm.activities) { PlanMatcher.match(vm.workouts, vm.activities) }
     val riskColor = when (fatigue.risk) {
         RiskLevel.LOW -> Lime
         RiskLevel.MEDIUM -> Orange
@@ -126,14 +133,18 @@ fun DashboardScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Состояние", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                     Spacer(Modifier.height(4.dp))
-                    Pill(
-                        when (fatigue.risk) {
-                            RiskLevel.LOW -> "Риск низкий"
-                            RiskLevel.MEDIUM -> "Следите за усталостью"
-                            RiskLevel.HIGH -> "Высокий риск перегрузки"
-                        },
-                        riskColor,
-                    )
+                    if (!fatigue.hasData) {
+                        Pill("Недостаточно данных", TextSecondary)
+                    } else {
+                        Pill(
+                            when (fatigue.risk) {
+                                RiskLevel.LOW -> "Риск низкий"
+                                RiskLevel.MEDIUM -> "Следите за усталостью"
+                                RiskLevel.HIGH -> "Высокий риск перегрузки"
+                            },
+                            riskColor,
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StatTile("${Fmt.one(fatigue.ctl)}", "CTL фитнес", Modifier.weight(1f), Lime)
@@ -219,7 +230,9 @@ fun DashboardScreen(
                 )
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    weekWorkouts.take(4).forEach { WorkoutRow(it) }
+                    weekWorkouts.take(4).forEach {
+                        WorkoutRow(it, completed = completion.containsKey(it.id))
+                    }
                 }
                 if (weekWorkouts.size > 4) {
                     Spacer(Modifier.height(8.dp))

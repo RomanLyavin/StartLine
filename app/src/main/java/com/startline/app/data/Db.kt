@@ -6,7 +6,21 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.time.LocalDate
 
-class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 4) {
+data class EmailCodeRecord(
+    val email: String,
+    val purpose: String,
+    val codeHash: String,
+    val expiresAt: Long,
+    val sentAt: Long,
+    val attempts: Int,
+)
+
+class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 5) {
+
+    init {
+        // WAL: чтение не блокируется записью во время синхронизации и пересборки плана.
+        setWriteAheadLoggingEnabled(true)
+    }
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -16,7 +30,8 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 4) 
                 email TEXT NOT NULL UNIQUE,
                 password_hash TEXT NOT NULL,
                 salt TEXT NOT NULL,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                email_verified INTEGER NOT NULL DEFAULT 1
             )
             """.trimIndent()
         )
@@ -46,14 +61,15 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 4) 
                 ai_base_url TEXT,
                 ai_model TEXT,
                 ai_key TEXT,
-                updated_at INTEGER
+                updated_at INTEGER,
+                ai_anonymize INTEGER NOT NULL DEFAULT 1
             )
             """.trimIndent()
         )
         db.execSQL(
             """
             CREATE TABLE activities(
-                id TEXT PRIMARY KEY,
+                id TEXT NOT NULL,
                 user_id INTEGER NOT NULL,
                 sport TEXT NOT NULL,
                 name TEXT,
@@ -74,11 +90,34 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 4) 
                 ctl REAL,
                 atl REAL,
                 is_race INTEGER NOT NULL DEFAULT 0,
-                source TEXT NOT NULL DEFAULT 'intervals'
+                source TEXT NOT NULL DEFAULT 'intervals',
+                PRIMARY KEY(user_id, id)
             )
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX idx_activities_user_date ON activities(user_id, date)")
+        db.execSQL(
+            """
+            CREATE TABLE race_overrides(
+                user_id INTEGER NOT NULL,
+                activity_id TEXT NOT NULL,
+                is_race INTEGER NOT NULL,
+                PRIMARY KEY(user_id, activity_id)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE email_codes(
+                email TEXT PRIMARY KEY,
+                purpose TEXT NOT NULL,
+                code_hash TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                sent_at INTEGER NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
         db.execSQL(
             """
             CREATE TABLE wellness(
@@ -153,6 +192,80 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 4) 
         if (oldVersion < 4) {
             db.execSQL("ALTER TABLE profiles ADD COLUMN strength_every_weeks INTEGER NOT NULL DEFAULT 1")
         }
+        if (oldVersion < 5) {
+            db.execSQL("ALTER TABLE profiles ADD COLUMN ai_anonymize INTEGER NOT NULL DEFAULT 1")
+            // Существующие аккаунты считаем подтверждёнными, новые создаются с флагом 0.
+            db.execSQL("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1")
+            db.execSQL(
+                """
+                CREATE TABLE email_codes(
+                    email TEXT PRIMARY KEY,
+                    purpose TEXT NOT NULL,
+                    code_hash TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    sent_at INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE race_overrides(
+                    user_id INTEGER NOT NULL,
+                    activity_id TEXT NOT NULL,
+                    is_race INTEGER NOT NULL,
+                    PRIMARY KEY(user_id, activity_id)
+                )
+                """.trimIndent()
+            )
+            // Активности: ключ (user_id, id), чтобы одинаковые id из разных источников
+            // или аккаунтов не перезаписывали друг друга.
+            db.execSQL(
+                """
+                CREATE TABLE activities_new(
+                    id TEXT NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    sport TEXT NOT NULL,
+                    name TEXT,
+                    date TEXT NOT NULL,
+                    start_local TEXT,
+                    start_epoch INTEGER,
+                    distance_m REAL,
+                    moving_sec INTEGER,
+                    elapsed_sec INTEGER,
+                    load REAL,
+                    avg_hr INTEGER,
+                    max_hr INTEGER,
+                    avg_speed REAL,
+                    elevation_m REAL,
+                    calories INTEGER,
+                    avg_power INTEGER,
+                    norm_power INTEGER,
+                    ctl REAL,
+                    atl REAL,
+                    is_race INTEGER NOT NULL DEFAULT 0,
+                    source TEXT NOT NULL DEFAULT 'intervals',
+                    PRIMARY KEY(user_id, id)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT INTO activities_new(
+                    id, user_id, sport, name, date, start_local, start_epoch, distance_m, moving_sec,
+                    elapsed_sec, load, avg_hr, max_hr, avg_speed, elevation_m, calories, avg_power,
+                    norm_power, ctl, atl, is_race, source
+                )
+                SELECT id, user_id, sport, name, date, start_local, start_epoch, distance_m, moving_sec,
+                    elapsed_sec, load, avg_hr, max_hr, avg_speed, elevation_m, calories, avg_power,
+                    norm_power, ctl, atl, is_race, source
+                FROM activities
+                """.trimIndent()
+            )
+            db.execSQL("DROP TABLE activities")
+            db.execSQL("ALTER TABLE activities_new RENAME TO activities")
+            db.execSQL("CREATE INDEX idx_activities_user_date ON activities(user_id, date)")
+        }
     }
 
     // ---------- users ----------
@@ -163,31 +276,86 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 4) 
             put("password_hash", hash)
             put("salt", salt)
             put("created_at", System.currentTimeMillis())
+            put("email_verified", 0)
         }
         val id = writableDatabase.insert("users", null, values)
-        return if (id > 0) User(id, email) else null
+        return if (id > 0) User(id, email, emailVerified = false) else null
     }
 
     fun findUser(email: String): UserRecord? {
         readableDatabase.query(
-            "users", arrayOf("id", "email", "password_hash", "salt"),
+            "users", arrayOf("id", "email", "password_hash", "salt", "email_verified"),
             "email = ?", arrayOf(email), null, null, null
         ).use { c ->
             if (!c.moveToFirst()) return null
             return UserRecord(
-                user = User(c.getLong(0), c.getString(1)),
+                user = User(c.getLong(0), c.getString(1), emailVerified = c.getInt(4) == 1),
                 passwordHash = c.getString(2),
-                salt = c.getString(3),
+                salt = c.getString(3) ?: "",
             )
         }
     }
 
     fun userById(id: Long): User? {
-        readableDatabase.query("users", arrayOf("id", "email"), "id = ?", arrayOf(id.toString()), null, null, null)
-            .use { c ->
-                if (!c.moveToFirst()) return null
-                return User(c.getLong(0), c.getString(1))
-            }
+        readableDatabase.query(
+            "users", arrayOf("id", "email", "email_verified"), "id = ?", arrayOf(id.toString()), null, null, null
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return User(c.getLong(0), c.getString(1), emailVerified = c.getInt(2) == 1)
+        }
+    }
+
+    fun updateUserPassword(userId: Long, encodedHash: String) {
+        val values = ContentValues().apply {
+            put("password_hash", encodedHash)
+            put("salt", "")
+        }
+        writableDatabase.update("users", values, "id = ?", arrayOf(userId.toString()))
+    }
+
+    fun setEmailVerified(userId: Long, verified: Boolean) {
+        val values = ContentValues().apply { put("email_verified", if (verified) 1 else 0) }
+        writableDatabase.update("users", values, "id = ?", arrayOf(userId.toString()))
+    }
+
+    // ---------- email codes ----------
+
+    fun saveEmailCode(email: String, purpose: String, codeHash: String, expiresAt: Long, sentAt: Long) {
+        val values = ContentValues().apply {
+            put("email", email)
+            put("purpose", purpose)
+            put("code_hash", codeHash)
+            put("expires_at", expiresAt)
+            put("sent_at", sentAt)
+            put("attempts", 0)
+        }
+        writableDatabase.insertWithOnConflict("email_codes", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun emailCode(email: String): EmailCodeRecord? {
+        readableDatabase.query(
+            "email_codes", arrayOf("email", "purpose", "code_hash", "expires_at", "sent_at", "attempts"),
+            "email = ?", arrayOf(email), null, null, null
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return EmailCodeRecord(
+                email = c.getString(0),
+                purpose = c.getString(1),
+                codeHash = c.getString(2),
+                expiresAt = c.getLong(3),
+                sentAt = c.getLong(4),
+                attempts = c.getInt(5),
+            )
+        }
+    }
+
+    fun incrementEmailCodeAttempts(email: String): Int {
+        writableDatabase.execSQL("UPDATE email_codes SET attempts = attempts + 1 WHERE email = ?", arrayOf(email))
+        return emailCode(email)?.attempts ?: 0
+    }
+
+    fun deleteEmailCode(email: String) {
+        writableDatabase.delete("email_codes", "email = ?", arrayOf(email))
     }
 
     // ---------- profile ----------
@@ -220,6 +388,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 4) 
                     aiBaseUrl = c.str("ai_base_url") ?: "https://openrouter.ai/api/v1",
                     aiModel = c.str("ai_model") ?: "deepseek/deepseek-chat-v3-0324:free",
                     aiKey = c.str("ai_key") ?: "",
+                    aiAnonymize = (c.intOrNull("ai_anonymize") ?: 1) == 1,
                 )
             }
     }
@@ -249,12 +418,19 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 4) 
             put("ai_base_url", p.aiBaseUrl)
             put("ai_model", p.aiModel)
             put("ai_key", p.aiKey)
+            put("ai_anonymize", if (p.aiAnonymize) 1 else 0)
             put("updated_at", System.currentTimeMillis())
         }
         writableDatabase.insertWithOnConflict("profiles", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     // ---------- activities ----------
+
+    private val activityColumns = arrayOf(
+        "id", "user_id", "sport", "name", "date", "start_local", "start_epoch",
+        "distance_m", "moving_sec", "elapsed_sec", "load", "avg_hr", "max_hr", "avg_speed",
+        "elevation_m", "calories", "avg_power", "norm_power", "ctl", "atl", "is_race", "source",
+    )
 
     fun upsertActivities(activities: List<Activity>) {
         if (activities.isEmpty()) return
@@ -298,45 +474,87 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 4) 
     fun activities(userId: Long, sport: Sport? = null, limit: Int = 400): List<Activity> {
         val where = if (sport == null) "user_id = ?" else "user_id = ? AND sport = ?"
         val args = if (sport == null) arrayOf(userId.toString()) else arrayOf(userId.toString(), sport.key)
+        val overrides = raceOverrides(userId)
         val result = ArrayList<Activity>()
         readableDatabase.query(
-            "activities", null, where, args, null, null, "date DESC, start_epoch DESC", limit.toString()
+            "activities", activityColumns, where, args, null, null, "date DESC, start_epoch DESC", limit.toString()
         ).use { c ->
             while (c.moveToNext()) {
-                val sportValue = Sport.fromKey(c.str("sport")) ?: continue
-                result.add(
-                    Activity(
-                        id = c.str("id") ?: continue,
-                        userId = userId,
-                        sport = sportValue,
-                        name = c.str("name") ?: "",
-                        date = LocalDate.parse(c.str("date")),
-                        startLocal = c.str("start_local") ?: "",
-                        startEpoch = c.longOrZero("start_epoch"),
-                        distanceM = c.doubleOrNull("distance_m") ?: 0.0,
-                        movingSec = c.intOrNull("moving_sec") ?: 0,
-                        elapsedSec = c.intOrNull("elapsed_sec") ?: 0,
-                        load = c.doubleOrNull("load") ?: 0.0,
-                        avgHr = c.intOrNull("avg_hr"),
-                        maxHr = c.intOrNull("max_hr"),
-                        avgSpeed = c.doubleOrNull("avg_speed"),
-                        elevationM = c.doubleOrNull("elevation_m"),
-                        calories = c.intOrNull("calories"),
-                        avgPower = c.intOrNull("avg_power"),
-                        normPower = c.intOrNull("norm_power"),
-                        ctl = c.doubleOrNull("ctl"),
-                        atl = c.doubleOrNull("atl"),
-                        isRace = c.intOrNull("is_race") == 1,
-                        source = c.str("source") ?: "intervals",
-                    )
-                )
+                readActivity(c, userId, overrides)?.let { result.add(it) }
             }
         }
         return result
     }
 
-    fun activity(userId: Long, id: String): Activity? =
-        activities(userId, null, 2000).firstOrNull { it.id == id }
+    /** Точечное чтение одной активности по составному ключу, без выгрузки списка. */
+    fun activity(userId: Long, id: String): Activity? {
+        readableDatabase.query(
+            "activities", activityColumns, "id = ? AND user_id = ?", arrayOf(id, userId.toString()),
+            null, null, null, "1"
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return readActivity(c, userId, raceOverrides(userId))
+        }
+    }
+
+    private fun readActivity(c: android.database.Cursor, userId: Long, overrides: Map<String, Boolean>): Activity? {
+        val id = c.getString(0) ?: return null
+        val sportValue = Sport.fromKey(c.getString(2)) ?: return null
+        return Activity(
+            id = id,
+            userId = userId,
+            sport = sportValue,
+            name = c.getString(3) ?: "",
+            date = LocalDate.parse(c.getString(4)),
+            startLocal = c.getString(5) ?: "",
+            startEpoch = if (c.isNull(6)) 0L else c.getLong(6),
+            distanceM = if (c.isNull(7)) 0.0 else c.getDouble(7),
+            movingSec = if (c.isNull(8)) 0 else c.getInt(8),
+            elapsedSec = if (c.isNull(9)) 0 else c.getInt(9),
+            load = if (c.isNull(10)) 0.0 else c.getDouble(10),
+            avgHr = if (c.isNull(11)) null else c.getInt(11),
+            maxHr = if (c.isNull(12)) null else c.getInt(12),
+            avgSpeed = if (c.isNull(13)) null else c.getDouble(13),
+            elevationM = if (c.isNull(14)) null else c.getDouble(14),
+            calories = if (c.isNull(15)) null else c.getInt(15),
+            avgPower = if (c.isNull(16)) null else c.getInt(16),
+            normPower = if (c.isNull(17)) null else c.getInt(17),
+            ctl = if (c.isNull(18)) null else c.getDouble(18),
+            atl = if (c.isNull(19)) null else c.getDouble(19),
+            isRace = overrides[id] ?: (c.getInt(20) == 1),
+            source = c.getString(21) ?: "intervals",
+        )
+    }
+
+    private fun raceOverrides(userId: Long): Map<String, Boolean> {
+        val map = HashMap<String, Boolean>()
+        readableDatabase.query(
+            "race_overrides", arrayOf("activity_id", "is_race"), "user_id = ?", arrayOf(userId.toString()),
+            null, null, null
+        ).use { c ->
+            while (c.moveToNext()) map[c.getString(0)] = c.getInt(1) == 1
+        }
+        return map
+    }
+
+    /** Ручная отметка «гонка»: true/false — переопределяет эвристику, null — вернуть автоопределение. */
+    fun setRaceOverride(userId: Long, activityId: String, isRace: Boolean?) {
+        if (isRace == null) {
+            writableDatabase.delete(
+                "race_overrides", "user_id = ? AND activity_id = ?",
+                arrayOf(userId.toString(), activityId),
+            )
+        } else {
+            val values = ContentValues().apply {
+                put("user_id", userId)
+                put("activity_id", activityId)
+                put("is_race", if (isRace) 1 else 0)
+            }
+            writableDatabase.insertWithOnConflict(
+                "race_overrides", null, values, SQLiteDatabase.CONFLICT_REPLACE
+            )
+        }
+    }
 
     fun countActivities(userId: Long): Int {
         readableDatabase.rawQuery("SELECT COUNT(*) FROM activities WHERE user_id = ?", arrayOf(userId.toString())).use {
@@ -536,11 +754,6 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 4) 
     private fun android.database.Cursor.intOrNull(name: String): Int? {
         val i = getColumnIndexOrThrow(name)
         return if (isNull(i)) null else getInt(i)
-    }
-
-    private fun android.database.Cursor.longOrZero(name: String): Long {
-        val i = getColumnIndexOrThrow(name)
-        return if (isNull(i)) 0L else getLong(i)
     }
 
     private fun android.database.Cursor.doubleOrNull(name: String): Double? {

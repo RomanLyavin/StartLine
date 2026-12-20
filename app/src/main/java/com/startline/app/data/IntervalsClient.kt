@@ -1,12 +1,10 @@
 package com.startline.app.data
 
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.IOException
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.time.Instant
 import java.time.LocalDate
@@ -29,8 +27,10 @@ data class IcuAthlete(
 class IntervalsClient(
     private val apiKey: String,
     private val athleteId: String = "0",
+    baseUrl: String = "https://intervals.icu",
+    private val http: OkHttpClient = Network.client,
 ) {
-    private val base = "https://intervals.icu"
+    private val base = baseUrl.trimEnd('/')
     private val auth: String = "Basic " + Base64.getEncoder()
         .encodeToString("API_KEY:$apiKey".toByteArray(Charsets.UTF_8))
 
@@ -195,39 +195,40 @@ class IntervalsClient(
     }.getOrNull()
 
     private fun get(path: String): String {
-        val url = URL(base + path)
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 25_000
-            readTimeout = 35_000
-            setRequestProperty("Authorization", auth)
-            setRequestProperty("Accept", "application/json")
+        val url = base + path
+        val request = {
+            Request.Builder()
+                .url(url)
+                .get()
+                .header("Authorization", auth)
+                .header("Accept", "application/json")
+                .build()
         }
         try {
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.let { s ->
-                BufferedReader(InputStreamReader(s, Charsets.UTF_8)).use { it.readText() }
-            }.orEmpty()
-            if (code !in 200..299) {
-                val detail = runCatching { JSONObject(body).optString("error") }.getOrNull()
-                    ?: body.take(200)
-                throw IntervalsException(
-                    when (code) {
-                        401, 403 -> "intervals.icu отклонил API-ключ (код $code). Проверьте ключ в профиле."
-                        404 -> "intervals.icu: данные не найдены (код 404). Проверьте ID атлета."
-                        429 -> "intervals.icu: слишком много запросов, попробуйте позже."
-                        else -> "intervals.icu вернул ошибку $code: $detail"
-                    }
-                )
+            // GET идемпотентен: повторяем 429/5xx по RetryPolicy.
+            Network.executeWithRetry(http, request).use { response ->
+                val code = response.code
+                val body = response.body?.string().orEmpty()
+                if (code !in 200..299) {
+                    val detail = runCatching { JSONObject(body).optString("error") }.getOrNull()
+                        ?.takeIf { it.isNotBlank() } ?: body.take(200)
+                    throw IntervalsException(
+                        when (code) {
+                            401, 403 -> "intervals.icu отклонил API-ключ (код $code). Проверьте ключ в профиле."
+                            404 -> "intervals.icu: данные не найдены (код 404). Проверьте ID атлета."
+                            429 -> "intervals.icu: слишком много запросов, попробуйте позже."
+                            else -> "intervals.icu вернул ошибку $code: $detail"
+                        }
+                    )
+                }
+                return body
             }
-            return body
         } catch (e: IntervalsException) {
+            throw e
+        } catch (e: IOException) {
             throw e
         } catch (e: Exception) {
             throw IOException("Нет связи с intervals.icu: ${e.message ?: "неизвестная ошибка"}", e)
-        } finally {
-            conn.disconnect()
         }
     }
 

@@ -58,10 +58,47 @@ class MailerTest {
     }
 
     @Test
-    fun welcomeBodyContainsEmailAndPassword() {
-        val body = WelcomeMail.body("roman@example.com", "secret123", Instant.parse("2026-11-24T12:00:00Z"))
+    fun headerInjectionIsRejected() {
+        val error = runCatching {
+            MailSender(config).buildMessage("bot@example.com", "user@example.com", "Тема\r\nBcc: evil@example.com", "body")
+        }.exceptionOrNull()
+        assertTrue(error is MailException)
+        assertTrue(error!!.message!!.contains("перевода строки"))
+    }
+
+    @Test
+    fun invalidRecipientIsRejected() {
+        val error = runCatching {
+            MailSender(config).send("not-an-email", "Тема", "body")
+        }.exceptionOrNull()
+        assertTrue(error is MailException)
+        assertTrue(error!!.message!!.contains("получателя"))
+    }
+
+    @Test
+    fun plaintextAuthToRemoteHostIsRejected() {
+        val insecure = config.copy(useStartTls = false)
+        val error = runCatching {
+            MailSender(insecure).send("user@example.com", "Тема", "body")
+        }.exceptionOrNull()
+        assertTrue(error is MailException)
+        assertTrue(error!!.message!!.contains("STARTTLS"))
+    }
+
+    @Test
+    fun verificationMailContainsCodeButNotPassword() {
+        val body = WelcomeMail.body("roman@example.com", "482913", Instant.parse("2026-11-24T12:00:00Z"))
         assertTrue(body.contains("roman@example.com"))
-        assertTrue(body.contains("secret123"))
-        assertTrue(body.contains("Аккаунт StartLine создан."))
+        assertTrue(body.contains("482913"))
+        assertTrue(body.contains("подтверждения почты"))
+        assertTrue(body.contains("10 минут"))
+        assertFalse(body.contains("Пароль", ignoreCase = true))
+    }
+
+    @Test
+    fun resetMailUsesResetPurpose() {
+        val body = WelcomeMail.body("roman@example.com", "111222", purpose = "восстановления пароля")
+        assertTrue(body.contains("восстановления пароля"))
+        assertTrue(body.contains("111222"))
     }
 }

@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,7 +29,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Composable
-fun AiScreen(vm: AppViewModel, onBack: () -> Unit, onOpenProfile: () -> Unit) {
+fun AiScreen(vm: AppViewModel, onBack: () -> Unit, onOpenAiSettings: () -> Unit) {
     val profile = vm.profile
     val analysis = vm.analysis
 
@@ -46,7 +46,7 @@ fun AiScreen(vm: AppViewModel, onBack: () -> Unit, onOpenProfile: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Filled.ArrowBack, "Назад", tint = TextPrimary)
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = TextPrimary)
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text("ИИ-тренер", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
@@ -63,7 +63,9 @@ fun AiScreen(vm: AppViewModel, onBack: () -> Unit, onOpenProfile: () -> Unit) {
         CardBox {
             Text(
                 if (profile?.aiKey?.isNotBlank() == true) {
-                    "Анализ отправит обезличенные цифры тренировок в выбранную модель: пульс, нагрузку, старты и план. Пароль и ключ intervals.icu не отправляются."
+                    "Анализ отправит в выбранную модель цифры тренировок: пульс, нагрузку, старты и план" +
+                        (if (profile.aiAnonymize) " (названия стартов скрыты)." else ".") +
+                        " Пароль и ключ intervals.icu не отправляются."
                 } else {
                     "Сейчас работает встроенный тренер: правила по нагрузке, усталости и вашему календарю. Чтобы получить разбор от бесплатной модели ИИ, добавьте её ключ в профиле."
                 },
@@ -76,10 +78,11 @@ fun AiScreen(vm: AppViewModel, onBack: () -> Unit, onOpenProfile: () -> Unit) {
                 onClick = { vm.analyze() },
                 loading = vm.aiLoading,
             )
-            if (profile?.aiKey?.isBlank() != false) {
-                Spacer(Modifier.height(4.dp))
-                GhostButton("Настроить ИИ", onClick = onOpenProfile)
+            if (vm.aiLoading) {
+                GhostButton("Остановить запрос", onClick = { vm.cancelAi() })
             }
+            Spacer(Modifier.height(4.dp))
+            GhostButton("Настроить ИИ", onClick = onOpenAiSettings)
         }
 
         Spacer(Modifier.height(12.dp))

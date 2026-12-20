@@ -27,6 +27,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +59,7 @@ import java.io.File
 fun AboutScreen(vm: AppViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
     val version = vm.currentVersionName()
+    LaunchedEffect(Unit) { vm.refreshDiagnostics() }
 
     Column(
         modifier = Modifier
@@ -152,8 +154,41 @@ fun AboutScreen(vm: AppViewModel, onBack: () -> Unit) {
             GhostButton("Открыть релизы на GitHub", onClick = { AppLinks.openUrl(context, GitHubUpdate.RELEASES_URL) })
         }
 
+        if (vm.diagnostics.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            CardBox {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SectionLabel("Диагностика", modifier = Modifier.weight(1f))
+                    GhostButton("Очистить", onClick = { vm.clearDiagnostics() })
+                }
+                Text(
+                    "Последние ошибки хранятся только на устройстве; email и токены вырезаны из записей.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.height(6.dp))
+                vm.diagnostics.takeLast(10).reversed().forEach { line ->
+                    Text(
+                        formatDiagnostic(line),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                    )
+                }
+            }
+        }
+
         Spacer(Modifier.height(24.dp))
     }
+}
+
+private fun formatDiagnostic(line: String): String {
+    val parts = line.split("|", limit = 3)
+    val time = parts.getOrNull(0)?.toLongOrNull()?.let {
+        java.time.Instant.ofEpochMilli(it)
+            .atZone(java.time.ZoneId.systemDefault())
+            .format(java.time.format.DateTimeFormatter.ofPattern("dd.MM HH:mm"))
+    } ?: "—"
+    return "$time · ${parts.getOrNull(1).orEmpty()}: ${parts.getOrNull(2).orEmpty()}"
 }
 
 @Composable

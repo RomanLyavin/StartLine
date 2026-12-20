@@ -52,6 +52,7 @@ import com.startline.app.data.Fmt
 import com.startline.app.data.Race
 import com.startline.app.data.RacePriority
 import com.startline.app.data.Sport
+import com.startline.app.domain.PlanMatcher
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -65,10 +66,14 @@ fun CalendarScreen(vm: AppViewModel) {
     var selected by remember { mutableStateOf(today) }
     var showAdd by remember { mutableStateOf(false) }
 
-    val dayRaces = vm.races.filter { it.date == selected }
-    val dayWorkouts = vm.workouts.filter { it.date == selected }
-    val futureWorkouts = vm.workouts.filter { !it.date.isBefore(today) }
+    // Группируем один раз на изменение списков, а не 42 раза за перерисовку календаря.
+    val racesByDate = remember(vm.races) { vm.races.groupBy { it.date } }
+    val workoutsByDate = remember(vm.workouts) { vm.workouts.groupBy { it.date } }
+    val dayRaces = racesByDate[selected].orEmpty()
+    val dayWorkouts = workoutsByDate[selected].orEmpty()
+    val futureWorkouts = remember(vm.workouts, today) { vm.workouts.filter { !it.date.isBefore(today) } }
     val planLoad = futureWorkouts.sumOf { it.load }
+    val completion = remember(vm.workouts, vm.activities) { PlanMatcher.match(vm.workouts, vm.activities) }
 
     Column(
         modifier = Modifier
@@ -126,8 +131,8 @@ fun CalendarScreen(vm: AppViewModel) {
                         val dayNum = week * 7 + dow - leading + 1
                         if (dayNum in 1..daysInMonth) {
                             val date = month.atDay(dayNum)
-                            val races = vm.races.filter { it.date == date }
-                            val workouts = vm.workouts.filter { it.date == date }
+                            val races = racesByDate[date].orEmpty()
+                            val workouts = workoutsByDate[date].orEmpty()
                             DayCell(
                                 date = date,
                                 selected = date == selected,
@@ -183,7 +188,9 @@ fun CalendarScreen(vm: AppViewModel) {
                             },
                         )
                     }
-                    dayWorkouts.forEach { WorkoutRow(it, showDate = false) }
+                    dayWorkouts.forEach {
+                        WorkoutRow(it, showDate = false, completed = completion.containsKey(it.id))
+                    }
                 }
             }
         }
@@ -243,7 +250,9 @@ fun CalendarScreen(vm: AppViewModel) {
                     )
                     Spacer(Modifier.height(10.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items.forEach { WorkoutRow(it) }
+                        items.forEach {
+                            WorkoutRow(it, completed = completion.containsKey(it.id))
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
