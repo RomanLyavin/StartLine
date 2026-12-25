@@ -180,8 +180,9 @@ $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 
 ## GitHub
 
-Релизы: https://github.com/RomanLyavin/StartLine/releases (последний опубликованный — `v1.0.6`;
-1.0.7 подготовлена локально).
+Релиз с APK: https://github.com/RomanLyavin/StartLine/releases/tag/v1.0.7
+
+all releases: https://github.com/RomanLyavin/StartLine/releases
 
 ## Важно про OAuth и ИИ
 
