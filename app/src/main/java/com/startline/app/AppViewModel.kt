@@ -1,6 +1,7 @@
 package com.startline.app
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -13,13 +14,12 @@ import com.startline.app.ai.AiClient
 import com.startline.app.ai.AiModelPreset
 import com.startline.app.data.Activity
 import com.startline.app.data.ActivityStreams
-import com.startline.app.data.EmailCodePurpose
 import com.startline.app.data.IntervalsClient
-import com.startline.app.data.MailConfig
 import com.startline.app.data.Profile
 import com.startline.app.data.Race
 import com.startline.app.data.Repository
 import com.startline.app.data.Sport
+import com.startline.app.data.SupabaseAuth
 import com.startline.app.data.User
 import com.startline.app.data.WatchConnection
 import com.startline.app.data.WatchProvider
@@ -29,14 +29,20 @@ import com.startline.app.domain.AthleteModel
 import com.startline.app.domain.AthleteModelBuilder
 import com.startline.app.domain.FatigueEngine
 import com.startline.app.domain.FatigueState
+import com.startline.app.domain.PeriodizationScheme
 import com.startline.app.domain.TaperEngine
 import com.startline.app.domain.TaperPlan
 import com.startline.app.sync.SyncWorker
 import com.startline.app.update.ApkVerifier
 import com.startline.app.update.GitHubUpdate
 import com.startline.app.update.UpdateState
+import io.github.jan.supabase.auth.OtpType
+import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.auth.status.SessionStatus
+import io.github.jan.supabase.auth.user.UserInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
 
@@ -67,6 +73,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var athleteName by mutableStateOf("")
         private set
+    /** Пояснение к текущему плану: адаптация по факту выполнения тренировок. */
+    var planNote by mutableStateOf("")
+        private set
+
+    /** Текущая схема периодизации из профиля (для календаря и расписания). */
+    val planScheme: PeriodizationScheme
+        get() = PeriodizationScheme.fromKey(profile?.periodization)
 
     var onboarded by mutableStateOf(true)
         private set
@@ -76,10 +89,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var authInfo by mutableStateOf<String?>(null)
         private set
-    var emailVerified by mutableStateOf(true)
+    /** Почта, ожидающая подтверждения после регистрации (Supabase Auth). */
+    var pendingEmail by mutableStateOf("")
         private set
-    var emailBusy by mutableStateOf(false)
+    /** Запрошен сброс пароля (deep-link recovery или ожидание нового пароля). */
+    var passwordResetRequested by mutableStateOf(false)
         private set
+    /** Ссылка на сброс пароля отправлена. */
+    var passwordResetSent by mutableStateOf(false)
+        private set
+    /** Идёт ли работа с Supabase Auth (иначе — локальный fallback без конфигурации). */
+    val supabaseEnabled: Boolean get() = SupabaseAuth.isConfigured
     var loading by mutableStateOf(false)
         private set
     var syncing by mutableStateOf(false)
@@ -107,8 +127,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var watchErrors by mutableStateOf<Map<String, String>>(emptyMap())
         private set
     var watchSyncBusy by mutableStateOf(false)
-        private set
-    var mailSettings by mutableStateOf(MailConfig("", 587, "", "", ""))
         private set
     var booting by mutableStateOf(true)
         private set
@@ -138,11 +156,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         // SQLite, SharedPreferences и Android Keystore — только в фоне: главный поток
-        // не должен ждать диск и криптографию до первого кадра (включая mailSettings и currentUser).
+        // не должен ждать диск и криптографию до первого кадра (включая currentUser).
+        if (SupabaseAuth.isConfigured) observeSupabaseSession()
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                mailSettings = runCatching { repo.mailConfig() }
-                    .getOrElse { MailConfig("", 587, "", "", "") }
+                pendingEmail = runCatching { repo.pendingEmail() }.getOrDefault("")
                 val lock = runCatching { repo.isAppLockEnabled() }.getOrDefault(false)
                 appLockEnabled = lock
                 unlocked = !lock
@@ -154,8 +172,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 message = e.message ?: "Ошибка запуска"
             } finally {
-                loading = false
-                booting = false
+                // Снимаем экран загрузки именно с главного потока: запись из фонового потока
+                // до первого кадра может не вызвать рекомпозицию, и приложение останется на спиннере
+                // (воспроизводилось при холодном старте без сохранённой сессии).
+                withContext(Dispatchers.Main.immediate) {
+                    loading = false
+                    booting = false
+                }
             }
         }
     }
@@ -192,50 +215,106 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         message = if (enabled) "Блокировка приложения включена" else "Блокировка приложения выключена"
     }
 
-    // ---------- почта (SMTP) ----------
+    // ---------- аккаунт (Supabase Auth) ----------
 
-    fun saveMailSettings(config: MailConfig) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                repo.saveMailSettings(config)
-                mailSettings = config
-                message = "Настройки почты сохранены"
-            } catch (e: Exception) {
-                repo.logError("mail-settings", e.message ?: "save error")
-                message = e.message ?: "Не удалось сохранить настройки почты"
-            }
-        }
+    private var handledSessionUserId: String? = null
+    private var lastHandledAuthIntent: String? = null
+
+    private fun isDuplicateSignup(user: UserInfo): Boolean {
+        val created = user.createdAt?.epochSeconds?.let { it * 1000L } ?: return false
+        return created < System.currentTimeMillis() - 6 * 60 * 60 * 1000L ||
+            (user.identities.isNullOrEmpty() && !SupabaseAuth.isSignedIn())
     }
 
-    fun sendTestMail(config: MailConfig) {
-        if (!config.isConfigured) {
-            message = "Заполните настройки почты"
-            return
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            val result = repo.sendTestMail(config)
-            message = if (result.isSuccess) {
-                "Тестовое письмо отправлено на ${config.from}"
-            } else {
-                result.exceptionOrNull()?.message?.let { repo.logError("mail-test", it) }
-                "Письмо не отправлено: ${result.exceptionOrNull()?.message}"
-            }
+    /** Связывает аккаунт Supabase с локальными данными по email и входит в профиль. */
+    private fun adoptSupabaseUser(email: String, remoteId: String) {
+        try {
+            val u = repo.linkSupabaseUser(email, remoteId)
+            handledSessionUserId = remoteId
+            pendingEmail = ""
+            passwordResetRequested = false
+            passwordResetSent = false
+            user = u
+            loadAllInternal(u)
+        } catch (e: Exception) {
+            repo.logError("auth-link", e.message ?: "link error")
+            authError = e.message ?: "Не удалось войти"
         }
     }
-
-    // ---------- аккаунт ----------
 
     fun login(email: String, password: String) {
-        authLoading = true
+        if (authLoading) return
         authError = null
         authInfo = null
+        if (email.isBlank() || password.isBlank()) {
+            authError = "Заполните email и пароль"
+            return
+        }
+        val normalized = email.trim().lowercase()
+        if (!SupabaseAuth.isConfigured) {
+            // Локальный fallback: Supabase-конфигурация не задана в сборке.
+            authLoading = true
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    val u = repo.loginLocal(normalized, password)
+                    handledSessionUserId = null
+                    user = u
+                    loadAllInternal(u)
+                } catch (e: Exception) {
+                    authError = e.message ?: "Не удалось войти"
+                } finally {
+                    authLoading = false
+                }
+            }
+            return
+        }
+        authLoading = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val u = repo.login(email, password)
-                user = u
-                loadAllInternal(u)
+                try {
+                    SupabaseAuth.signIn(normalized, password)
+                } catch (e: Exception) {
+                    val raw = e.message.orEmpty().lowercase()
+                    if (raw.contains("invalid login credentials")) {
+                        // Аккаунт мог быть создан в старой версии приложения с локальным паролем:
+                        // проверяем локальный хеш и создаём аккаунт Supabase с тем же email/паролем.
+                        val legacyOk = runCatching { repo.verifyLocalPassword(normalized, password) }.getOrDefault(false)
+                        if (legacyOk) {
+                            val created = runCatching { SupabaseAuth.signUp(normalized, password) }.getOrNull()
+                            if (created != null && isDuplicateSignup(created)) {
+                                authError = "Аккаунт с этой почтой уже есть в Supabase, но пароль не подошёл. Восстановите пароль."
+                                return@launch
+                            }
+                            val supa = SupabaseAuth.currentUser()
+                            if (SupabaseAuth.isSignedIn() && supa != null) {
+                                adoptSupabaseUser(normalized, supa.id)
+                                return@launch
+                            }
+                            if (created != null) {
+                                pendingEmail = normalized
+                                repo.setPendingEmail(normalized)
+                                authInfo = "Данные локального аккаунта сохранены. Чтобы войти, подтвердите почту: откройте письмо на этом телефоне и нажмите ссылку."
+                                return@launch
+                            }
+                        }
+                    }
+                    throw e
+                }
+                val supa = SupabaseAuth.currentUser()
+                if (supa != null) {
+                    adoptSupabaseUser(normalized, supa.id)
+                } else {
+                    authError = "Не удалось войти: Supabase не вернул пользователя"
+                }
             } catch (e: Exception) {
-                authError = e.message ?: "Не удалось войти"
+                val raw = e.message.orEmpty().lowercase()
+                if (raw.contains("email not confirmed")) {
+                    pendingEmail = normalized
+                    repo.setPendingEmail(normalized)
+                    authInfo = "Почта ещё не подтверждена. Откройте ссылку из письма на этом телефоне или запросите письмо повторно."
+                } else {
+                    authError = SupabaseAuth.authMessage(e)
+                }
             } finally {
                 authLoading = false
             }
@@ -243,100 +322,286 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun register(email: String, password: String) {
-        authLoading = true
+        if (authLoading) return
         authError = null
         authInfo = null
+        val normalized = try {
+            repo.normalizeEmailOrThrow(email)
+        } catch (e: Exception) {
+            authError = e.message
+            return
+        }
+        try {
+            repo.validatePassword(password, normalized)
+        } catch (e: Exception) {
+            authError = e.message
+            return
+        }
+        if (!SupabaseAuth.isConfigured) {
+            authLoading = true
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    val u = repo.registerLocal(normalized, password)
+                    handledSessionUserId = null
+                    user = u
+                    loadAllInternal(u)
+                } catch (e: Exception) {
+                    authError = e.message ?: "Не удалось зарегистрироваться"
+                } finally {
+                    authLoading = false
+                }
+            }
+            return
+        }
+        // Новая регистрация другого адреса сбрасывает пометку «запрошен сброс пароля»,
+        // иначе ссылка подтверждения была бы принята за recovery-ссылку.
+        if (repo.pendingRecoveryEmail()?.let { it != normalized } == true) repo.clearPendingRecovery()
+        authLoading = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val result = repo.register(email, password)
-                loadAllInternal(result.user)
-                // Письмо с одноразовым кодом уходит в фоне и не задерживает регистрацию.
-                viewModelScope.launch(Dispatchers.IO) {
-                    repo.issueEmailCode(result.user.email, EmailCodePurpose.VERIFY)
-                        .onSuccess {
-                            message = "Аккаунт создан. Код подтверждения отправлен на ${result.user.email}"
-                        }
-                        .onFailure { e ->
-                            repo.logError("mail-verify", e.message ?: "send error")
-                            message = "Аккаунт создан. Код подтверждения не отправлен: ${e.message}"
-                        }
+                val created = SupabaseAuth.signUp(normalized, password)
+                if (created != null && isDuplicateSignup(created)) {
+                    authError = "Аккаунт с такой почтой уже есть — войдите или восстановите пароль"
+                    return@launch
+                }
+                val supa = SupabaseAuth.currentUser()
+                if (SupabaseAuth.isSignedIn() && supa != null) {
+                    // Подтверждение почты отключено в проекте Supabase — входим сразу.
+                    adoptSupabaseUser(normalized, supa.id)
+                    message = "Аккаунт создан"
+                } else {
+                    pendingEmail = normalized
+                    repo.setPendingEmail(normalized)
+                    message = "Письмо для подтверждения отправлено на $normalized"
                 }
             } catch (e: Exception) {
-                authError = e.message ?: "Не удалось зарегистрироваться"
+                authError = SupabaseAuth.authMessage(e)
             } finally {
                 authLoading = false
             }
         }
+    }
+
+    /** Повторная отправка письма подтверждения регистрации. */
+    fun resendConfirmation() {
+        if (authLoading) return
+        val email = pendingEmail.ifBlank { repo.pendingEmail() }
+        if (email.isBlank()) {
+            authError = "Не найден email для подтверждения"
+            return
+        }
+        if (!SupabaseAuth.isConfigured) {
+            authError = "Подтверждение через почту доступно только с подключённым Supabase"
+            return
+        }
+        authLoading = true
+        authError = null
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                SupabaseAuth.resendConfirmation(email)
+                authInfo = "Письмо подтверждения отправлено повторно на $email"
+                message = authInfo
+            } catch (e: Exception) {
+                authError = SupabaseAuth.authMessage(e)
+            } finally {
+                authLoading = false
+            }
+        }
+    }
+
+    /** Необязательный путь: если в письме есть 6-значный код (не только ссылка). */
+    fun verifyEmailCode(code: String) {
+        if (authLoading) return
+        val email = pendingEmail.ifBlank { repo.pendingEmail() }
+        val normalizedCode = code.trim()
+        if (email.isBlank()) {
+            authError = "Не найден email для подтверждения"
+            return
+        }
+        if (normalizedCode.length != 6 || normalizedCode.any { !it.isDigit() }) {
+            authError = "Введите шестизначный код из письма"
+            return
+        }
+        if (!SupabaseAuth.isConfigured) {
+            authError = "Подтверждение через почту доступно только с подключённым Supabase"
+            return
+        }
+        authLoading = true
+        authError = null
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                SupabaseAuth.verifyEmailCode(OtpType.Email.EMAIL, email, normalizedCode)
+                val supa = SupabaseAuth.currentUser()
+                if (supa != null) {
+                    adoptSupabaseUser(email, supa.id)
+                } else {
+                    pendingEmail = ""
+                    repo.setPendingEmail(null)
+                    authInfo = "Код принят. Теперь войдите с паролем."
+                }
+            } catch (e: Exception) {
+                authError = SupabaseAuth.authMessage(e)
+            } finally {
+                authLoading = false
+            }
+        }
+    }
+
+    fun cancelVerification() {
+        pendingEmail = ""
+        repo.setPendingEmail(null)
+        authError = null
+        authInfo = null
     }
 
     fun requestPasswordReset(email: String) {
-        authLoading = true
-        authError = null
-        authInfo = null
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                repo.issueEmailCode(email, EmailCodePurpose.RESET).getOrThrow()
-                authInfo = "Код отправлен на ${email.trim().lowercase()}. Проверьте почту и папку «Спам»."
-            } catch (e: Exception) {
-                authError = e.message ?: "Не удалось отправить код"
-            } finally {
-                authLoading = false
-            }
-        }
-    }
-
-    fun resetPassword(email: String, code: String, newPassword: String) {
-        authLoading = true
-        authError = null
-        authInfo = null
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                repo.resetPassword(email, code, newPassword)
-                authInfo = "Пароль изменён. Войдите с новым паролем."
-            } catch (e: Exception) {
-                authError = e.message ?: "Не удалось сменить пароль"
-            } finally {
-                authLoading = false
-            }
-        }
-    }
-
-    fun resendVerification() {
-        val u = user ?: return
-        if (emailVerified || emailBusy) return
-        emailBusy = true
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                repo.issueEmailCode(u.email, EmailCodePurpose.VERIFY).getOrThrow()
-                message = "Код подтверждения отправлен на ${u.email}"
-            } catch (e: Exception) {
-                repo.logError("mail-verify", e.message ?: "send error")
-                message = e.message ?: "Не удалось отправить код"
-            } finally {
-                emailBusy = false
-            }
-        }
-    }
-
-    fun verifyEmail(code: String) {
-        val u = user ?: return
-        if (emailBusy) return
-        if (code.isBlank()) {
-            message = "Введите код из письма"
+        if (authLoading) return
+        val normalized = try {
+            repo.normalizeEmailOrThrow(email)
+        } catch (e: Exception) {
+            authError = e.message
             return
         }
-        emailBusy = true
+        authError = null
+        passwordResetSent = false
+        if (!SupabaseAuth.isConfigured) {
+            authError = "Восстановление пароля доступно только с подключённым Supabase"
+            return
+        }
+        authLoading = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val updated = repo.verifyEmail(u.email, code)
-                user = updated
-                emailVerified = true
-                message = "Почта подтверждена"
+                SupabaseAuth.requestPasswordReset(normalized)
+                // Помечаем запрос: когда придёт deep-link с code, поймём, что это сброс пароля.
+                repo.markPasswordRecovery(normalized)
+                passwordResetSent = true
+                authInfo = "Ссылка для сброса пароля отправлена на $normalized. Откройте письмо на этом телефоне и нажмите ссылку."
             } catch (e: Exception) {
-                message = e.message ?: "Не удалось подтвердить почту"
+                authError = SupabaseAuth.authMessage(e)
             } finally {
-                emailBusy = false
+                authLoading = false
             }
+        }
+    }
+
+    /** Deep-link из письма Supabase: code (PKCE) или token_hash; сброс пароля / подтверждение почты. */
+    fun handleAuthIntent(intent: Intent) {
+        val raw = intent.dataString ?: return
+        if (raw == lastHandledAuthIntent) return
+        lastHandledAuthIntent = raw
+        authError = null
+        val typeParam = SupabaseAuth.paramValue(raw, "type").orEmpty().lowercase()
+        val hasCodeLike = !SupabaseAuth.paramValue(raw, "code").isNullOrBlank() ||
+            !SupabaseAuth.paramValue(raw, "token_hash").isNullOrBlank() ||
+            !SupabaseAuth.paramValue(raw, "access_token").isNullOrBlank()
+        val isRecovery = SupabaseAuth.isRecoveryRedirect(raw) || SupabaseAuth.recoveryRedirectPending ||
+            (hasCodeLike && repo.pendingRecoveryEmail() != null && typeParam != "signup" && typeParam != "email")
+        if (isRecovery) {
+            passwordResetRequested = true
+            passwordResetSent = false
+            handledSessionUserId = null
+        }
+        val redirectError = SupabaseAuth.redirectError(raw)
+        if (redirectError != null) {
+            authError = "Ссылка недействительна: $redirectError"
+            return
+        }
+        SupabaseAuth.handleDeeplinks(intent)
+        val tokenHash = SupabaseAuth.paramValue(raw, "token_hash")
+        if (SupabaseAuth.isConfigured && !tokenHash.isNullOrBlank()) {
+            val type = when {
+                isRecovery -> OtpType.Email.RECOVERY
+                SupabaseAuth.isEmailChangeRedirect(raw) -> OtpType.Email.EMAIL_CHANGE
+                else -> OtpType.Email.SIGNUP
+            }
+            authLoading = true
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    SupabaseAuth.verifyEmailOtp(type, tokenHash)
+                } catch (e: Exception) {
+                    authError = SupabaseAuth.authMessage(e)
+                } finally {
+                    authLoading = false
+                }
+            }
+        }
+    }
+
+    /** Сессия Supabase Auth: adopts пользователя после входа/подтверждения почты, кроме сценария сброса пароля. */
+    private fun observeSupabaseSession() {
+        val client = SupabaseAuth.clientOrNull ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            client.auth.sessionStatus.collect { status ->
+                if (status !is SessionStatus.Authenticated) return@collect
+                val supa = status.session.user ?: return@collect
+                val email = supa.email.orEmpty()
+                if (email.isBlank()) return@collect
+                if (passwordResetRequested || SupabaseAuth.recoveryRedirectPending) {
+                    handledSessionUserId = supa.id
+                    return@collect
+                }
+                val current = user
+                if (current != null && current.email.equals(email, ignoreCase = true)) {
+                    handledSessionUserId = supa.id
+                    return@collect
+                }
+                if (handledSessionUserId == supa.id && current != null) return@collect
+                adoptSupabaseUser(email, supa.id)
+            }
+        }
+    }
+
+    fun updatePassword(password: String, confirm: String) {
+        if (authLoading) return
+        authError = null
+        if (password != confirm) {
+            authError = "Пароли не совпадают"
+            return
+        }
+        try {
+            repo.validatePassword(password, SupabaseAuth.currentUser()?.email.orEmpty())
+        } catch (e: Exception) {
+            authError = e.message
+            return
+        }
+        if (!SupabaseAuth.isConfigured || !SupabaseAuth.isSignedIn()) {
+            authError = "Сессия сброса пароля не активна. Запросите ссылку ещё раз и откройте её на этом телефоне."
+            return
+        }
+        authLoading = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                SupabaseAuth.updatePassword(password)
+                SupabaseAuth.clearRecoveryFlag()
+                repo.clearPendingRecovery()
+                passwordResetRequested = false
+                val supa = SupabaseAuth.currentUser()
+                val email = supa?.email.orEmpty()
+                if (supa != null && email.isNotBlank()) {
+                    adoptSupabaseUser(email, supa.id)
+                    message = "Пароль обновлён, выполнен вход"
+                } else {
+                    passwordResetSent = false
+                    authInfo = "Пароль обновлён. Войдите с новым паролем."
+                }
+            } catch (e: Exception) {
+                authError = SupabaseAuth.authMessage(e)
+            } finally {
+                authLoading = false
+            }
+        }
+    }
+
+    /** Отмена сценария сброса пароля: закрываем recovery-сессию и возвращаемся ко входу. */
+    fun cancelPasswordReset() {
+        passwordResetRequested = false
+        passwordResetSent = false
+        authError = null
+        authInfo = null
+        SupabaseAuth.clearRecoveryFlag()
+        repo.clearPendingRecovery()
+        if (user == null) {
+            viewModelScope.launch(Dispatchers.IO) { runCatching { SupabaseAuth.signOut() } }
         }
     }
 
@@ -344,7 +609,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         aiClient?.cancel()
         aiClient = null
         SyncWorker.cancel(getApplication())
+        viewModelScope.launch(Dispatchers.IO) { runCatching { SupabaseAuth.signOut() } }
         repo.logout()
+        repo.clearPendingRecovery()
+        repo.setPendingEmail(null)
+        handledSessionUserId = null
+        passwordResetRequested = false
+        passwordResetSent = false
+        pendingEmail = ""
+        SupabaseAuth.clearRecoveryFlag()
         user = null
         profile = null
         activities = emptyList()
@@ -355,12 +628,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         fatigue = FatigueState()
         model = AthleteModel()
         analysis = null
+        planNote = ""
         onboardingReset()
     }
 
     private fun onboardingReset() {
         onboarded = true
-        emailVerified = true
         watchConnections = emptyList()
         watchErrors = emptyMap()
         taperPlan = TaperEngine.plan(emptyList())
@@ -394,9 +667,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 repo.saveProfile(newProfile.copy(userId = u.id))
                 loadAllInternal(u)
                 val result = repo.sync(u.id)
-                if (repo.workouts(u.id).isEmpty()) repo.generatePlan(u.id)
+                // После успешной синхронизации пересобираем план: учитываем факт выполнения
+                // (адаптация), сохраняя расписание, схему периодизации и якорь разгрузок.
+                repo.generatePlan(u.id)
                 loadAllInternal(u)
-                message = "Профиль сохранён. Загружено ${result.activityCount} тренировок"
+                message = "Профиль сохранён. Загружено ${result.activityCount} тренировок, план обновлён"
             } catch (e: Exception) {
                 repo.logError("sync", e.message ?: "sync error")
                 message = e.message ?: "Ошибка синхронизации"
@@ -505,7 +780,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val result = repo.sync(u.id)
-                if (repo.workouts(u.id).isEmpty()) repo.generatePlan(u.id)
+                repo.generatePlan(u.id)
                 loadAllInternal(u)
                 message = "Синхронизировано: ${result.activityCount} тренировок, ${result.wellnessCount} дней wellness" +
                     if (result.watchCount > 0) ", из часов: ${result.watchCount}" else ""
@@ -851,7 +1126,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val currentUser = repo.currentUser() ?: u
 
             user = currentUser
-            emailVerified = currentUser.emailVerified
+            planNote = repo.planNote(u.id)
             profile = p
             activities = acts
             activitiesById = acts.associateBy { it.id }

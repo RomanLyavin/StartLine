@@ -39,40 +39,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.startline.app.AppViewModel
+import com.startline.app.data.Repository
 
+/**
+ * Вход и регистрация через Supabase Auth (как в online-challenges):
+ *  - вход по email/паролю, регистрация с подтверждением почты по ссылке из письма;
+ *  - «Забыли пароль?» — ссылка для сброса, открывается на том же телефоне;
+ *  - deep-link com.startline.app://auth?code=… (PKCE) или token_hash обрабатывает MainActivity/VM.
+ * Если Supabase не настроен в сборке — локальный вход без почты (fallback).
+ */
 @Composable
 fun AuthScreen(vm: AppViewModel) {
-    var mode by remember { mutableIntStateOf(0) }
-    var resetMode by rememberSaveable { mutableStateOf(false) }
-    var email by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
-    var confirm by rememberSaveable { mutableStateOf("") }
-    var resetCode by rememberSaveable { mutableStateOf("") }
-    var localError by remember { mutableStateOf<String?>(null) }
-    val loading = vm.authLoading
-    val error = localError ?: vm.authError
-
-    fun submit() {
-        localError = null
-        if (email.isBlank() || password.isBlank()) {
-            localError = "Заполните email и пароль"
-            return
-        }
-        if (mode == 1 && password != confirm) {
-            localError = "Пароли не совпадают"
-            return
-        }
-        if (mode == 1) vm.register(email, password) else vm.login(email, password)
-    }
-
-    fun submitReset() {
-        localError = null
-        if (email.isBlank() || resetCode.isBlank() || password.isBlank()) {
-            localError = "Заполните email, код из письма и новый пароль"
-            return
-        }
-        vm.resetPassword(email, resetCode, password)
-    }
+    val inReset = vm.passwordResetRequested
+    val verifyEmail = vm.pendingEmail
 
     Box(
         modifier = Modifier
@@ -123,160 +102,23 @@ fun AuthScreen(vm: AppViewModel) {
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
-                    if (resetMode) {
-                        Text(
-                            "Восстановление пароля",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "На указанный email придёт одноразовый код (действует 10 минут).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Field(
-                            label = "Email",
-                            value = email,
-                            onValueChange = { email = it; localError = null; vm.clearAuthError() },
-                            keyboardType = KeyboardType.Email,
-                            placeholder = "you@example.com",
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Field(
-                            label = "Код из письма",
-                            value = resetCode,
-                            onValueChange = { resetCode = it.filter { c -> c.isDigit() }.take(6); localError = null },
-                            keyboardType = KeyboardType.Number,
-                            placeholder = "6 цифр",
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Field(
-                            label = "Новый пароль",
-                            value = password,
-                            onValueChange = { password = it; localError = null; vm.clearAuthError() },
-                            keyboardType = KeyboardType.Password,
-                            password = true,
-                            placeholder = "не короче 10 символов",
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        if (vm.authInfo != null) {
-                            Text(vm.authInfo!!, color = Lime, style = MaterialTheme.typography.bodySmall)
-                            Spacer(Modifier.height(8.dp))
-                        }
-                        if (error != null) {
-                            Text(error, color = Red, style = MaterialTheme.typography.bodySmall)
-                            Spacer(Modifier.height(8.dp))
-                        }
-                        GhostButton(
-                            "Отправить код на email",
-                            onClick = {
-                                localError = null
-                                if (email.isBlank()) localError = "Укажите email" else vm.requestPasswordReset(email)
-                            },
-                            enabled = !loading,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        PrimaryButton(
-                            text = if (loading) "Подождите…" else "Сменить пароль",
-                            onClick = { submitReset() },
-                            loading = loading,
-                        )
-                        GhostButton(
-                            "Назад ко входу",
-                            onClick = {
-                                resetMode = false
-                                password = ""
-                                resetCode = ""
-                                localError = null
-                                vm.clearAuthError()
-                                vm.clearAuthInfo()
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Surface2)
-                                .padding(4.dp),
-                        ) {
-                            ModeTab("Вход", mode == 0, Modifier.weight(1f)) {
-                                mode = 0
-                                localError = null
-                                vm.clearAuthError()
-                            }
-                            ModeTab("Регистрация", mode == 1, Modifier.weight(1f)) {
-                                mode = 1
-                                localError = null
-                                vm.clearAuthError()
-                            }
-                        }
-                        Spacer(Modifier.height(16.dp))
-                        Field(
-                            label = "Email",
-                            value = email,
-                            onValueChange = { email = it; localError = null; vm.clearAuthError() },
-                            keyboardType = KeyboardType.Email,
-                            placeholder = "you@example.com",
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Field(
-                            label = "Пароль",
-                            value = password,
-                            onValueChange = { password = it; localError = null; vm.clearAuthError() },
-                            keyboardType = KeyboardType.Password,
-                            password = true,
-                            placeholder = "не короче 10 символов",
-                        )
-                        if (mode == 1) {
-                            Spacer(Modifier.height(10.dp))
-                            Field(
-                                label = "Повторите пароль",
-                                value = confirm,
-                                onValueChange = { confirm = it; localError = null },
-                                keyboardType = KeyboardType.Password,
-                                password = true,
-                            )
-                        }
-                        if (error != null) {
-                            Spacer(Modifier.height(12.dp))
-                            Text(error, color = Red, style = MaterialTheme.typography.bodySmall)
-                        }
-                        if (vm.authInfo != null) {
-                            Spacer(Modifier.height(12.dp))
-                            Text(vm.authInfo!!, color = Lime, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Spacer(Modifier.height(18.dp))
-                        PrimaryButton(
-                            text = if (mode == 0) "Войти" else "Создать аккаунт",
-                            onClick = { submit() },
-                            loading = loading,
-                        )
-                        if (mode == 0) {
-                            Spacer(Modifier.height(4.dp))
-                            GhostButton(
-                                "Забыли пароль?",
-                                onClick = {
-                                    resetMode = true
-                                    password = ""
-                                    localError = null
-                                    vm.clearAuthError()
-                                    vm.clearAuthInfo()
-                                },
-                                enabled = !loading,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+                    when {
+                        inReset -> ResetPasswordCard(vm)
+                        verifyEmail.isNotBlank() -> VerifyEmailCard(vm, verifyEmail)
+                        else -> SignInCard(vm)
                     }
                 }
             }
 
             Spacer(Modifier.height(24.dp))
             Text(
-                "Аккаунт, профиль и планы хранятся локально на устройстве. API-ключи шифруются через Android Keystore, пароль — только в виде хеша.",
+                if (vm.supabaseEnabled) {
+                    "Аккаунт и подтверждение почты — через Supabase Auth. Профиль, планы и ключи " +
+                        "хранятся локально на устройстве; API-ключи шифруются через Android Keystore."
+                } else {
+                    "Локальный режим: Supabase не настроен в сборке, поэтому вход и регистрация " +
+                        "работают без почты. Пароль хранится только в виде хеша."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
                 textAlign = TextAlign.Center,
@@ -293,6 +135,337 @@ fun AuthScreen(vm: AppViewModel) {
             Spacer(Modifier.height(32.dp))
         }
     }
+}
+
+@Composable
+private fun SignInCard(vm: AppViewModel) {
+    var mode by rememberSaveable { mutableIntStateOf(0) }
+    var forgotMode by rememberSaveable { mutableStateOf(false) }
+    var email by rememberSaveable { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf("") }
+    var confirm by rememberSaveable { mutableStateOf("") }
+    var localError by remember { mutableStateOf<String?>(null) }
+    val loading = vm.authLoading
+    val error = localError ?: vm.authError
+
+    fun resetMessages() {
+        localError = null
+        vm.clearAuthError()
+        vm.clearAuthInfo()
+    }
+
+    if (forgotMode) {
+        Text(
+            "Восстановление пароля",
+            style = MaterialTheme.typography.titleMedium,
+            color = TextPrimary,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Укажите email аккаунта — придёт ссылка для установки нового пароля. " +
+                "Открывайте письмо на этом же телефоне: с компьютера ссылка не откроет приложение. " +
+                "Если браузер покажет пустую страницу или «See Other» — нажмите ссылку на ней.",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+        )
+        Spacer(Modifier.height(12.dp))
+        Field(
+            label = "Email",
+            value = email,
+            onValueChange = { email = it; resetMessages() },
+            keyboardType = KeyboardType.Email,
+            placeholder = "you@example.com",
+        )
+        if (vm.passwordResetSent) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Письмо отправлено. Откройте ссылку из него на этом телефоне — откроется экран нового пароля. " +
+                    "Письмо с другого устройства не откроет приложение.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Lime,
+            )
+        }
+        if (error != null) {
+            Spacer(Modifier.height(10.dp))
+            Text(error, color = Red, style = MaterialTheme.typography.bodySmall)
+        }
+        Spacer(Modifier.height(14.dp))
+        PrimaryButton(
+            text = if (loading) "Отправка…" else "Отправить ссылку для сброса",
+            onClick = {
+                localError = null
+                if (email.isBlank()) localError = "Укажите email" else vm.requestPasswordReset(email)
+            },
+            loading = loading,
+        )
+        Spacer(Modifier.height(6.dp))
+        GhostButton(
+            "Назад ко входу",
+            onClick = {
+                forgotMode = false
+                password = ""
+                resetMessages()
+            },
+            enabled = !loading,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        return
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Surface2)
+            .padding(4.dp),
+    ) {
+        ModeTab("Вход", mode == 0, Modifier.weight(1f)) {
+            mode = 0
+            resetMessages()
+        }
+        ModeTab("Регистрация", mode == 1, Modifier.weight(1f)) {
+            mode = 1
+            resetMessages()
+        }
+    }
+    Spacer(Modifier.height(16.dp))
+    Field(
+        label = "Email",
+        value = email,
+        onValueChange = { email = it; resetMessages() },
+        keyboardType = KeyboardType.Email,
+        placeholder = "you@example.com",
+    )
+    Spacer(Modifier.height(10.dp))
+    Field(
+        label = "Пароль",
+        value = password,
+        onValueChange = { password = it; resetMessages() },
+        keyboardType = KeyboardType.Password,
+        password = true,
+        placeholder = "не короче ${Repository.MIN_PASSWORD_LENGTH} символов",
+    )
+    if (mode == 1) {
+        Spacer(Modifier.height(10.dp))
+        Field(
+            label = "Повторите пароль",
+            value = confirm,
+            onValueChange = { confirm = it; resetMessages() },
+            keyboardType = KeyboardType.Password,
+            password = true,
+        )
+    }
+    if (error != null) {
+        Spacer(Modifier.height(12.dp))
+        Text(error, color = Red, style = MaterialTheme.typography.bodySmall)
+    }
+    if (vm.authInfo != null) {
+        Spacer(Modifier.height(12.dp))
+        Text(vm.authInfo!!, color = Lime, style = MaterialTheme.typography.bodySmall)
+    }
+    Spacer(Modifier.height(16.dp))
+    PrimaryButton(
+        text = if (mode == 0) "Войти" else "Создать аккаунт",
+        onClick = {
+            localError = null
+            if (email.isBlank() || password.isBlank()) {
+                localError = "Заполните email и пароль"
+                return@PrimaryButton
+            }
+            if (mode == 1) {
+                if (password != confirm) {
+                    localError = "Пароли не совпадают"
+                    return@PrimaryButton
+                }
+                if (password.length < Repository.MIN_PASSWORD_LENGTH) {
+                    localError = "Пароль должен быть не короче ${Repository.MIN_PASSWORD_LENGTH} символов"
+                    return@PrimaryButton
+                }
+                vm.register(email, password)
+            } else {
+                vm.login(email, password)
+            }
+        },
+        loading = loading,
+    )
+    if (mode == 0) {
+        Spacer(Modifier.height(4.dp))
+        GhostButton(
+            "Забыли пароль?",
+            onClick = {
+                forgotMode = true
+                password = ""
+                resetMessages()
+            },
+            enabled = !loading,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    } else {
+        Spacer(Modifier.height(10.dp))
+        Text(
+            if (vm.supabaseEnabled) {
+                "После регистрации на email придёт письмо со ссылкой подтверждения. Откройте его " +
+                    "на этом телефоне. Требования к паролю: минимум ${Repository.MIN_PASSWORD_LENGTH} символов."
+            } else {
+                "Локальная регистрация без подтверждения почты."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+        )
+    }
+}
+
+@Composable
+private fun VerifyEmailCard(vm: AppViewModel, email: String) {
+    var code by rememberSaveable { mutableStateOf("") }
+    val loading = vm.authLoading
+    val error = vm.authError
+
+    Text(
+        "Подтвердите email",
+        style = MaterialTheme.typography.titleMedium,
+        color = TextPrimary,
+    )
+    Spacer(Modifier.height(6.dp))
+    Text(
+        "Мы отправили письмо на $email.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = TextPrimary,
+    )
+    Spacer(Modifier.height(6.dp))
+    Text(
+        if (vm.supabaseEnabled) {
+            "Откройте письмо на этом же телефоне и нажмите ссылку подтверждения — приложение откроется " +
+                "автоматически. С компьютера ссылка не откроет приложение. Если браузер покажет пустую " +
+                "страницу или «See Other» — нажмите ссылку на ней. Если в письме есть 6-значный код, " +
+                "введите его ниже."
+        } else {
+            "Подтверждение почты доступно только с подключённым Supabase."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = TextSecondary,
+    )
+    Spacer(Modifier.height(12.dp))
+    Field(
+        label = "Код из письма (если есть)",
+        value = code,
+        onValueChange = { code = it.filter { c -> c.isDigit() }.take(6) },
+        keyboardType = KeyboardType.Number,
+        placeholder = "6 цифр",
+        enabled = !loading && vm.supabaseEnabled,
+    )
+    if (error != null) {
+        Spacer(Modifier.height(10.dp))
+        Text(error, color = Red, style = MaterialTheme.typography.bodySmall)
+    }
+    if (vm.authInfo != null) {
+        Spacer(Modifier.height(10.dp))
+        Text(vm.authInfo!!, color = Lime, style = MaterialTheme.typography.bodySmall)
+    }
+    Spacer(Modifier.height(14.dp))
+    PrimaryButton(
+        text = if (loading) "Подождите…" else "Подтвердить код",
+        onClick = { vm.verifyEmailCode(code) },
+        enabled = code.length == 6 && vm.supabaseEnabled,
+        loading = loading,
+    )
+    Spacer(Modifier.height(4.dp))
+    GhostButton(
+        "Отправить письмо повторно",
+        onClick = { vm.resendConfirmation() },
+        enabled = !loading,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    GhostButton(
+        "Я подтвердил(а) почту — ко входу",
+        onClick = {
+            vm.clearAuthError()
+            vm.clearAuthInfo()
+            vm.cancelVerification()
+        },
+        enabled = !loading,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun ResetPasswordCard(vm: AppViewModel) {
+    var password by rememberSaveable { mutableStateOf("") }
+    var confirm by rememberSaveable { mutableStateOf("") }
+    var localError by remember { mutableStateOf<String?>(null) }
+    val loading = vm.authLoading
+    val error = localError ?: vm.authError
+
+    Text(
+        "Новый пароль",
+        style = MaterialTheme.typography.titleMedium,
+        color = TextPrimary,
+    )
+    Spacer(Modifier.height(4.dp))
+    Text(
+        "Ссылка из письма подтверждена. Придумайте новый пароль (не короче " +
+            "${Repository.MIN_PASSWORD_LENGTH} символов) — после сохранения вы войдёте в аккаунт.",
+        style = MaterialTheme.typography.bodySmall,
+        color = TextSecondary,
+    )
+    Spacer(Modifier.height(12.dp))
+    Field(
+        label = "Новый пароль",
+        value = password,
+        onValueChange = { password = it; localError = null; vm.clearAuthError() },
+        keyboardType = KeyboardType.Password,
+        password = true,
+        placeholder = "не короче ${Repository.MIN_PASSWORD_LENGTH} символов",
+    )
+    Spacer(Modifier.height(10.dp))
+    Field(
+        label = "Повторите пароль",
+        value = confirm,
+        onValueChange = { confirm = it; localError = null; vm.clearAuthError() },
+        keyboardType = KeyboardType.Password,
+        password = true,
+    )
+    if (vm.authInfo != null) {
+        Spacer(Modifier.height(10.dp))
+        Text(vm.authInfo!!, color = Lime, style = MaterialTheme.typography.bodySmall)
+    }
+    if (error != null) {
+        Spacer(Modifier.height(10.dp))
+        Text(error, color = Red, style = MaterialTheme.typography.bodySmall)
+    }
+    Spacer(Modifier.height(14.dp))
+    PrimaryButton(
+        text = if (loading) "Сохранение…" else "Сохранить пароль",
+        onClick = {
+            localError = null
+            if (password.isBlank()) {
+                localError = "Введите новый пароль"
+                return@PrimaryButton
+            }
+            if (password != confirm) {
+                localError = "Пароли не совпадают"
+                return@PrimaryButton
+            }
+            if (password.length < Repository.MIN_PASSWORD_LENGTH) {
+                localError = "Пароль должен быть не короче ${Repository.MIN_PASSWORD_LENGTH} символов"
+                return@PrimaryButton
+            }
+            vm.updatePassword(password, confirm)
+        },
+        loading = loading,
+    )
+    Spacer(Modifier.height(6.dp))
+    GhostButton(
+        "Отмена — ко входу",
+        onClick = {
+            password = ""
+            confirm = ""
+            localError = null
+            vm.cancelPasswordReset()
+        },
+        enabled = !loading,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable

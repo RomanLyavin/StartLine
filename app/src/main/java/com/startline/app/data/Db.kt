@@ -6,16 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.time.LocalDate
 
-data class EmailCodeRecord(
-    val email: String,
-    val purpose: String,
-    val codeHash: String,
-    val expiresAt: Long,
-    val sentAt: Long,
-    val attempts: Int,
-)
-
-class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 5) {
+class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 6) {
 
     init {
         // WAL: чтение не блокируется записью во время синхронизации и пересборки плана.
@@ -31,7 +22,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 5) 
                 password_hash TEXT NOT NULL,
                 salt TEXT NOT NULL,
                 created_at INTEGER NOT NULL,
-                email_verified INTEGER NOT NULL DEFAULT 1
+                remote_id TEXT
             )
             """.trimIndent()
         )
@@ -62,7 +53,11 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 5) 
                 ai_model TEXT,
                 ai_key TEXT,
                 updated_at INTEGER,
-                ai_anonymize INTEGER NOT NULL DEFAULT 1
+                ai_anonymize INTEGER NOT NULL DEFAULT 1,
+                periodization TEXT NOT NULL DEFAULT 'VOLUME_FIRST',
+                load_weeks_before_unload INTEGER NOT NULL DEFAULT 3,
+                bike_days_mask INTEGER NOT NULL DEFAULT 0,
+                wave_anchor_day INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -103,18 +98,6 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 5) 
                 activity_id TEXT NOT NULL,
                 is_race INTEGER NOT NULL,
                 PRIMARY KEY(user_id, activity_id)
-            )
-            """.trimIndent()
-        )
-        db.execSQL(
-            """
-            CREATE TABLE email_codes(
-                email TEXT PRIMARY KEY,
-                purpose TEXT NOT NULL,
-                code_hash TEXT NOT NULL,
-                expires_at INTEGER NOT NULL,
-                sent_at INTEGER NOT NULL,
-                attempts INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -162,7 +145,11 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 5) 
                 duration_min INTEGER,
                 target TEXT,
                 load REAL,
-                phase TEXT
+                phase TEXT,
+                reps INTEGER NOT NULL DEFAULT 0,
+                rep_sec INTEGER NOT NULL DEFAULT 0,
+                rest_sec INTEGER NOT NULL DEFAULT 0,
+                zone_index INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -266,31 +253,44 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 5) 
             db.execSQL("ALTER TABLE activities_new RENAME TO activities")
             db.execSQL("CREATE INDEX idx_activities_user_date ON activities(user_id, date)")
         }
+        if (oldVersion < 6) {
+            // Аккаунты теперь в Supabase Auth; локальная таблица users связывает данные по email/remote_id.
+            db.execSQL("ALTER TABLE users ADD COLUMN remote_id TEXT")
+            db.execSQL("DROP TABLE IF EXISTS email_codes")
+            db.execSQL("ALTER TABLE profiles ADD COLUMN periodization TEXT NOT NULL DEFAULT 'VOLUME_FIRST'")
+            db.execSQL("ALTER TABLE profiles ADD COLUMN load_weeks_before_unload INTEGER NOT NULL DEFAULT 3")
+            db.execSQL("ALTER TABLE profiles ADD COLUMN bike_days_mask INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE profiles ADD COLUMN wave_anchor_day INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE workouts ADD COLUMN reps INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE workouts ADD COLUMN rep_sec INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE workouts ADD COLUMN rest_sec INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE workouts ADD COLUMN zone_index INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     // ---------- users ----------
 
-    fun createUser(email: String, hash: String, salt: String): User? {
+    fun createUser(email: String, hash: String, salt: String, remoteId: String? = null): User? {
         val values = ContentValues().apply {
             put("email", email)
             put("password_hash", hash)
             put("salt", salt)
             put("created_at", System.currentTimeMillis())
-            put("email_verified", 0)
+            if (remoteId != null) put("remote_id", remoteId)
         }
         val id = writableDatabase.insert("users", null, values)
-        return if (id > 0) User(id, email, emailVerified = false) else null
+        return if (id > 0) User(id, email) else null
     }
 
     fun findUser(email: String): UserRecord? {
         readableDatabase.query(
-            "users", arrayOf("id", "email", "password_hash", "salt", "email_verified"),
+            "users", arrayOf("id", "email", "password_hash", "salt"),
             "email = ?", arrayOf(email), null, null, null
         ).use { c ->
             if (!c.moveToFirst()) return null
             return UserRecord(
-                user = User(c.getLong(0), c.getString(1), emailVerified = c.getInt(4) == 1),
-                passwordHash = c.getString(2),
+                user = User(c.getLong(0), c.getString(1)),
+                passwordHash = c.getString(2) ?: "",
                 salt = c.getString(3) ?: "",
             )
         }
@@ -298,64 +298,25 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 5) 
 
     fun userById(id: Long): User? {
         readableDatabase.query(
-            "users", arrayOf("id", "email", "email_verified"), "id = ?", arrayOf(id.toString()), null, null, null
+            "users", arrayOf("id", "email"), "id = ?", arrayOf(id.toString()), null, null, null
         ).use { c ->
             if (!c.moveToFirst()) return null
-            return User(c.getLong(0), c.getString(1), emailVerified = c.getInt(2) == 1)
+            return User(c.getLong(0), c.getString(1))
         }
     }
 
-    fun updateUserPassword(userId: Long, encodedHash: String) {
+    fun updateUserPassword(userId: Long, encodedHash: String, salt: String = "") {
         val values = ContentValues().apply {
             put("password_hash", encodedHash)
-            put("salt", "")
+            put("salt", salt)
         }
         writableDatabase.update("users", values, "id = ?", arrayOf(userId.toString()))
     }
 
-    fun setEmailVerified(userId: Long, verified: Boolean) {
-        val values = ContentValues().apply { put("email_verified", if (verified) 1 else 0) }
+    /** Связывает локальный профиль/данные с пользователем Supabase Auth. */
+    fun setRemoteId(userId: Long, remoteId: String) {
+        val values = ContentValues().apply { put("remote_id", remoteId) }
         writableDatabase.update("users", values, "id = ?", arrayOf(userId.toString()))
-    }
-
-    // ---------- email codes ----------
-
-    fun saveEmailCode(email: String, purpose: String, codeHash: String, expiresAt: Long, sentAt: Long) {
-        val values = ContentValues().apply {
-            put("email", email)
-            put("purpose", purpose)
-            put("code_hash", codeHash)
-            put("expires_at", expiresAt)
-            put("sent_at", sentAt)
-            put("attempts", 0)
-        }
-        writableDatabase.insertWithOnConflict("email_codes", null, values, SQLiteDatabase.CONFLICT_REPLACE)
-    }
-
-    fun emailCode(email: String): EmailCodeRecord? {
-        readableDatabase.query(
-            "email_codes", arrayOf("email", "purpose", "code_hash", "expires_at", "sent_at", "attempts"),
-            "email = ?", arrayOf(email), null, null, null
-        ).use { c ->
-            if (!c.moveToFirst()) return null
-            return EmailCodeRecord(
-                email = c.getString(0),
-                purpose = c.getString(1),
-                codeHash = c.getString(2),
-                expiresAt = c.getLong(3),
-                sentAt = c.getLong(4),
-                attempts = c.getInt(5),
-            )
-        }
-    }
-
-    fun incrementEmailCodeAttempts(email: String): Int {
-        writableDatabase.execSQL("UPDATE email_codes SET attempts = attempts + 1 WHERE email = ?", arrayOf(email))
-        return emailCode(email)?.attempts ?: 0
-    }
-
-    fun deleteEmailCode(email: String) {
-        writableDatabase.delete("email_codes", "email = ?", arrayOf(email))
     }
 
     // ---------- profile ----------
@@ -389,6 +350,10 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 5) 
                     aiModel = c.str("ai_model") ?: "deepseek/deepseek-chat-v3-0324:free",
                     aiKey = c.str("ai_key") ?: "",
                     aiAnonymize = (c.intOrNull("ai_anonymize") ?: 1) == 1,
+                    periodization = c.str("periodization") ?: "VOLUME_FIRST",
+                    loadWeeksBeforeUnload = (c.intOrNull("load_weeks_before_unload") ?: 3).coerceIn(1, 4),
+                    bikeDaysMask = (c.intOrNull("bike_days_mask") ?: 0) and 0x7F,
+                    waveAnchorEpochDay = c.longOrZero("wave_anchor_day"),
                 )
             }
     }
@@ -419,6 +384,10 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 5) 
             put("ai_model", p.aiModel)
             put("ai_key", p.aiKey)
             put("ai_anonymize", if (p.aiAnonymize) 1 else 0)
+            put("periodization", p.periodization)
+            put("load_weeks_before_unload", p.loadWeeksBeforeUnload.coerceIn(1, 4))
+            put("bike_days_mask", p.bikeDaysMask and 0x7F)
+            put("wave_anchor_day", p.waveAnchorEpochDay)
             put("updated_at", System.currentTimeMillis())
         }
         writableDatabase.insertWithOnConflict("profiles", null, values, SQLiteDatabase.CONFLICT_REPLACE)
@@ -671,11 +640,16 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 5) 
 
     // ---------- workouts ----------
 
-    fun replaceWorkouts(userId: Long, list: List<Workout>) {
+    /**
+     * Заменяет текущий и будущий план, сохраняя прошедшие тренировки как историю
+     * «план ↔ факт» (нужна для адаптации следующих планов). История старше 60 дней удаляется.
+     */
+    fun replaceWorkouts(userId: Long, list: List<Workout>, today: LocalDate = LocalDate.now()) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.delete("workouts", "user_id = ?", arrayOf(userId.toString()))
+            db.delete("workouts", "user_id = ? AND date >= ?", arrayOf(userId.toString(), today.toString()))
+            db.delete("workouts", "user_id = ? AND date < ?", arrayOf(userId.toString(), today.minusDays(60).toString()))
             for (w in list) {
                 val values = ContentValues().apply {
                     put("user_id", userId)
@@ -688,6 +662,10 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 5) 
                     put("target", w.target)
                     put("load", w.load)
                     put("phase", w.phase)
+                    put("reps", w.reps)
+                    put("rep_sec", w.repSec)
+                    put("rest_sec", w.restSec)
+                    put("zone_index", w.zoneIndex)
                 }
                 db.insert("workouts", null, values)
             }
@@ -717,6 +695,10 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 5) 
                         target = c.str("target") ?: "",
                         load = c.doubleOrNull("load") ?: 0.0,
                         phase = c.str("phase") ?: "",
+                        reps = c.intOrNull("reps") ?: 0,
+                        repSec = c.intOrNull("rep_sec") ?: 0,
+                        restSec = c.intOrNull("rest_sec") ?: 0,
+                        zoneIndex = c.intOrNull("zone_index") ?: 0,
                     )
                 )
             }
@@ -754,6 +736,11 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 5) 
     private fun android.database.Cursor.intOrNull(name: String): Int? {
         val i = getColumnIndexOrThrow(name)
         return if (isNull(i)) null else getInt(i)
+    }
+
+    private fun android.database.Cursor.longOrZero(name: String): Long {
+        val i = getColumnIndexOrThrow(name)
+        return if (isNull(i)) 0L else getLong(i)
     }
 
     private fun android.database.Cursor.doubleOrNull(name: String): Double? {

@@ -257,7 +257,7 @@ fun ProfileForm(
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "Ключи хранятся в зашифрованном виде. Пароль аккаунта не покидает устройство.",
+            "Ключи хранятся в зашифрованном виде. Вход и пароль обслуживает Supabase Auth.",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
         )
@@ -273,7 +273,6 @@ fun ProfileScreen(
     onOpenTaper: () -> Unit = {},
     onOpenWatches: () -> Unit = {},
     onOpenBackup: () -> Unit = {},
-    onOpenMail: () -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
 ) {
     val profile = vm.profile
@@ -294,46 +293,6 @@ fun ProfileScreen(
                 GhostButton("Выйти", onClick = { vm.logout() })
             },
         )
-        if (!vm.emailVerified) {
-            var code by remember { mutableStateOf("") }
-            CardBox {
-                SectionLabel("Подтверждение почты")
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "Почта ${vm.user?.email ?: ""} ещё не подтверждена. Запросите одноразовый код " +
-                        "(действует 10 минут) и введите его ниже.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Field(
-                        "Код из письма",
-                        code,
-                        { code = it.filter { c -> c.isDigit() }.take(6) },
-                        Modifier.weight(1f),
-                        keyboardType = KeyboardType.Number,
-                        placeholder = "6 цифр",
-                    )
-                    GhostButton(
-                        if (vm.emailBusy) "Отправка…" else "Отправить код",
-                        onClick = { vm.resendVerification() },
-                        enabled = !vm.emailBusy,
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                PrimaryButton(
-                    "Подтвердить почту",
-                    onClick = { vm.verifyEmail(code) },
-                    loading = vm.emailBusy,
-                    enabled = code.length == 6,
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-        }
         ProfileForm(
             initial = profile,
             email = vm.user?.email ?: "",
@@ -359,7 +318,6 @@ fun ProfileScreen(
                 GhostButton("Тейпер", onClick = onOpenTaper)
                 GhostButton("Часы", onClick = onOpenWatches)
                 GhostButton("Резервная копия настроек", onClick = onOpenBackup)
-                GhostButton("Почта (SMTP)", onClick = onOpenMail)
                 GhostButton("О программе", onClick = onOpenAbout)
             }
         }

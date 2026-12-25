@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import com.startline.app.data.SupabaseAuth
 import com.startline.app.ui.StartLineApp
 import com.startline.app.ui.StartLineTheme
 
@@ -26,6 +27,9 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
+        // Флаг recovery из письма Supabase выставляется ДО создания ViewModel,
+        // иначе загруженная из хранилища сессия перезапишет сценарий сброса пароля.
+        intent?.let { SupabaseAuth.prepare(it) }
         handleIncoming(intent)
         setContent {
             StartLineTheme {
@@ -34,14 +38,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** OAuth-ответ приходит deep-link'ом startline://oauth/watch. */
+    /** Deep-link ответы: OAuth часов (startline://oauth/watch) и Supabase Auth (com.startline.app://auth). */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
+        SupabaseAuth.prepare(intent)
         handleIncoming(intent)
     }
 
-    private fun handleIncoming(intent: Intent) {
-        intent.data?.let { uri -> vm.handleWatchCallback(uri) }
+    private fun handleIncoming(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (uri.scheme.equals(SupabaseAuth.SCHEME, ignoreCase = true) &&
+            uri.host.equals(SupabaseAuth.HOST, ignoreCase = true)
+        ) {
+            vm.handleAuthIntent(intent)
+        } else {
+            vm.handleWatchCallback(uri)
+        }
     }
 
     private fun requestUnlock() {

@@ -32,6 +32,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -197,20 +198,58 @@ fun CalendarScreen(vm: AppViewModel) {
 
         Spacer(Modifier.height(12.dp))
 
+        val scheme = vm.planScheme
+        val loadWeeks = vm.profile?.loadWeeksBeforeUnload ?: 3
         CardBox {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     SectionLabel("Периодизация")
-                    Text("Ближайшие 4 недели", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    Text(scheme.label, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                 }
                 Pill("${Fmt.load(planLoad)} нагрузка", Lime)
             }
+            Spacer(Modifier.height(8.dp))
+            Text("Блоки: ${scheme.sequenceLine}", style = MaterialTheme.typography.bodySmall, color = Lime)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Рекомендуется: ${scheme.recommendedFor} · разгрузка: $loadWeeks нагр. + 1",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+            )
             Spacer(Modifier.height(6.dp))
+            Text(scheme.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            val firstWeek = futureWorkouts.minByOrNull { it.date }?.date?.with(DayOfWeek.MONDAY)
+            val currentPhase = futureWorkouts
+                .filter { it.date.with(DayOfWeek.MONDAY) == firstWeek }
+                .firstOrNull()?.phase
+            if (currentPhase != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Сейчас в плане: $currentPhase",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Orange,
+                )
+            }
+            if (vm.planNote.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Orange.copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("Адаптация по факту", style = MaterialTheme.typography.labelSmall, color = Orange, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(2.dp))
+                        Text(vm.planNote, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             Text(
                 if (vm.races.none { !it.date.isBefore(today) }) {
-                    "Добавьте старт класса A — генератор подберёт базу, развитие, пик и подводку."
+                    "Добавьте старт класса A — две недели перед ним станут подводкой и спецификой гонки."
                 } else {
-                    "План привязан к ближайшему главному старту. После изменения календаря пересоберите его."
+                    "Неделя старта, подводка и специфика за 2 недели до главного старта перекрывают схему. После изменения календаря пересоберите план."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
@@ -231,7 +270,12 @@ fun CalendarScreen(vm: AppViewModel) {
             val grouped = futureWorkouts.groupBy { it.date.with(DayOfWeek.MONDAY) }
             grouped.forEach { (weekStart, _) ->
                 val items = grouped[weekStart].orEmpty()
-                val phase = items.firstOrNull()?.phase ?: "База"
+                val phase = items.firstOrNull()?.phase ?: "План"
+                val phaseColor = when {
+                    phase.contains("Подводк", ignoreCase = true) || phase.contains("Старт", ignoreCase = true) -> Orange
+                    phase.contains("разгрузка", ignoreCase = true) -> Cyan
+                    else -> Lime
+                }
                 CardBox {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -240,7 +284,7 @@ fun CalendarScreen(vm: AppViewModel) {
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                         )
-                        Pill(phase, if (phase == "Старт" || phase == "Подводка") Orange else Lime)
+                        Pill(phase, phaseColor)
                     }
                     Spacer(Modifier.height(2.dp))
                     Text(

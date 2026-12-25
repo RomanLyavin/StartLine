@@ -12,13 +12,16 @@ if (keystorePropertiesFile.exists()) {
     keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
 }
 
-// Реквизиты SMTP читаются из mail.properties (не коммитится), чтобы пароль
-// почтового ящика не попадал в репозиторий и в APK.
-val mailProperties = Properties()
-val mailPropertiesFile = rootProject.file("mail.properties")
-if (mailPropertiesFile.exists()) {
-    mailPropertiesFile.inputStream().use { mailProperties.load(it) }
+// Публичные параметры Supabase Auth берутся из local.properties (не коммитится).
+// Publishable/anon key — публичный клиентский ключ; service_role в приложение не попадает.
+val localProperties = Properties()
+val localPropertiesFile = rootProject.file("local.properties")
+if (localPropertiesFile.exists()) {
+    localPropertiesFile.inputStream().use { localProperties.load(it) }
 }
+val supabaseUrl = localProperties.getProperty("SUPABASE_URL", "").trim()
+val supabasePublishableKey = localProperties.getProperty("SUPABASE_PUBLISHABLE_KEY", "").trim()
+    .ifBlank { localProperties.getProperty("SUPABASE_ANON_KEY", "").trim() }
 
 // Учётные данные OAuth-приложений часов (выдаются производителями после регистрации)
 // читаются из watch.properties (не коммитится), чтобы секреты не попадали в исходники.
@@ -38,16 +41,12 @@ android {
         applicationId = "com.startline.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 106
-        versionName = "1.0.6"
+        versionCode = 107
+        versionName = "1.0.7"
         resourceConfigurations += listOf("ru")
 
-        buildConfigField("String", "MAIL_HOST", quoted(mailProperties.getProperty("host", "")))
-        buildConfigField("int", "MAIL_PORT", (mailProperties.getProperty("port", "587").toIntOrNull() ?: 587).toString())
-        buildConfigField("String", "MAIL_USER", quoted(mailProperties.getProperty("user", "")))
-        buildConfigField("String", "MAIL_PASSWORD", quoted(mailProperties.getProperty("password", "")))
-        buildConfigField("String", "MAIL_FROM", quoted(mailProperties.getProperty("from", "")))
-        buildConfigField("boolean", "MAIL_STARTTLS", (mailProperties.getProperty("starttls", "true").toBoolean()).toString())
+        buildConfigField("String", "SUPABASE_URL", quoted(supabaseUrl))
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", quoted(supabasePublishableKey))
 
         buildConfigField("String", "WATCH_AMAZFIT_CLIENT_ID", quoted(watchProperties.getProperty("amazfit.clientId", "")))
         buildConfigField("String", "WATCH_AMAZFIT_CLIENT_SECRET", quoted(watchProperties.getProperty("amazfit.clientSecret", "")))
@@ -125,6 +124,10 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.1")
     // Фоновая периодическая синхронизация (WorkManager).
     implementation("androidx.work:work-runtime-ktx:2.12.0")
+    // Supabase Auth (тот же стек, что в online-challenges; версии уже есть в локальном кэше Gradle).
+    val supabaseVersion = "3.0.3"
+    implementation("io.github.jan-tennert.supabase:auth-kt:$supabaseVersion")
+    implementation("io.ktor:ktor-client-okhttp:3.0.2")
 
     debugImplementation("androidx.compose.ui:ui-tooling:1.7.3")
 

@@ -30,6 +30,9 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
         if (profile.intervalsKey.isBlank()) return@withContext Result.success()
         try {
             repo.sync(userId)
+            // Синхронизация могла принести новые активности — пересобираем план с адаптацией по факту.
+            runCatching { repo.generatePlan(userId) }
+                .onFailure { repo.logError("worker-plan", it.message ?: "plan") }
             Result.success()
         } catch (e: IllegalStateException) {
             // Нет ключа/неверная конфигурация — повторять бессмысленно.

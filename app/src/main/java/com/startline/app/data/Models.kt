@@ -51,7 +51,6 @@ enum class RacePriority(val key: String, val label: String, val hint: String) {
 data class User(
     val id: Long,
     val email: String,
-    val emailVerified: Boolean = true,
 )
 
 data class Profile(
@@ -81,6 +80,14 @@ data class Profile(
     val aiKey: String = "",
     /** Не отправлять в ИИ названия стартов и прочие имена (обезличивание запроса). */
     val aiAnonymize: Boolean = true,
+    /** Ключ схемы периодизации (PeriodizationScheme.key). */
+    val periodization: String = "VOLUME_FIRST",
+    /** Сколько нагрузочных недель подряд идёт до одной разгрузочной (1..4). */
+    val loadWeeksBeforeUnload: Int = 3,
+    /** Битовая маска дней велотренировок: бит 0 — понедельник … бит 6 — воскресенье. */
+    val bikeDaysMask: Int = 0,
+    /** Понедельник (epochDay), с которого отсчитываются блоки и волны разгрузок. */
+    val waveAnchorEpochDay: Long = 0L,
 ) {
     val isFilled: Boolean
         get() = name.isNotBlank() && weightKg != null && hrMaxRun != null && hrRest != null &&
@@ -160,6 +167,14 @@ data class Workout(
     val target: String,
     val load: Double,
     val phase: String,
+    /** Структура интервальной работы: число повторов (0 — без повторов). */
+    val reps: Int = 0,
+    /** Длительность одного повтора, сек. */
+    val repSec: Int = 0,
+    /** Отдых между повторами, сек. */
+    val restSec: Int = 0,
+    /** Целевая пульсовая зона 1..5 (0 — не задана). */
+    val zoneIndex: Int = 0,
 )
 
 data class ActivityStreams(

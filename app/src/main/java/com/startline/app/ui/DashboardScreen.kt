@@ -212,12 +212,21 @@ fun DashboardScreen(
         CardBox(onClick = onOpenCalendar) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    SectionLabel("Эта неделя")
+                    SectionLabel("Эта неделя · ${vm.planScheme.label}")
                     Text(
                         "${weekWorkouts.size} тренировок · ${Fmt.load(weekLoad)} нагрузки",
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
                     )
+                    val weekPhase = weekWorkouts.firstOrNull()?.phase
+                    if (weekPhase != null) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "Блок: $weekPhase",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Cyan,
+                        )
+                    }
                 }
                 Icon(Icons.Filled.ChevronRight, null, tint = TextSecondary)
             }

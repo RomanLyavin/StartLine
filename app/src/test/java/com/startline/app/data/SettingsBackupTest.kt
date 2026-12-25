@@ -106,4 +106,41 @@ class SettingsBackupTest {
         val defaultJson = """{"version":1,"name":"Roman"}"""
         assertEquals(true, SettingsBackup.importJson(defaultJson).aiAnonymize)
     }
+
+    @Test
+    fun periodizationSettingsRoundTrip() {
+        val custom = profile.copy(
+            periodization = "DOUBLE_THRESHOLD",
+            loadWeeksBeforeUnload = 2,
+            bikeDaysMask = 0b0100101,
+            waveAnchorEpochDay = 20_800L,
+        )
+        val restored = SettingsBackup.importJson(SettingsBackup.exportJson(custom, includeKeys = true))
+        assertEquals("DOUBLE_THRESHOLD", restored.periodization)
+        assertEquals(2, restored.loadWeeksBeforeUnload)
+        assertEquals(0b0100101, restored.bikeDaysMask)
+        assertEquals(20_800L, restored.waveAnchorEpochDay)
+        assertEquals(custom.copy(userId = 0), restored)
+    }
+
+    @Test
+    fun oldBackupWithoutPlanSettingsGetsDefaults() {
+        val restored = SettingsBackup.importJson("""{"version":1,"name":"Roman"}""")
+        assertEquals("VOLUME_FIRST", restored.periodization)
+        assertEquals(3, restored.loadWeeksBeforeUnload)
+        assertEquals(0, restored.bikeDaysMask)
+        assertEquals(0L, restored.waveAnchorEpochDay)
+    }
+
+    @Test
+    fun importClampsOutOfRangePlanSettings() {
+        val json = """{"version":1,"periodization":"","loadWeeksBeforeUnload":9,"bikeDaysMask":255,"waveAnchorEpochDay":-5}"""
+        val restored = SettingsBackup.importJson(json)
+        assertEquals("VOLUME_FIRST", restored.periodization)
+        assertEquals(4, restored.loadWeeksBeforeUnload)
+        assertEquals(127, restored.bikeDaysMask)
+        assertEquals(0L, restored.waveAnchorEpochDay)
+        val low = SettingsBackup.importJson("""{"version":1,"loadWeeksBeforeUnload":0}""")
+        assertEquals(1, low.loadWeeksBeforeUnload)
+    }
 }

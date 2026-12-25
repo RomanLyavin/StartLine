@@ -10,6 +10,8 @@ import com.startline.app.ai.AiPrompt
 import com.startline.app.ai.AiResult
 import com.startline.app.ai.LocalCoach
 import com.startline.app.domain.AthleteModelBuilder
+import com.startline.app.domain.ExecutionAnalyzer
+import com.startline.app.domain.ExecutionFeedback
 import com.startline.app.domain.FatigueEngine
 import com.startline.app.domain.PlanEngine
 import kotlinx.coroutines.Dispatchers
@@ -31,14 +33,6 @@ data class SyncResult(
     val watchCount: Int = 0,
 )
 
-/** Результат регистрации: аккаунт создан, почта подтверждается отдельным кодом. */
-data class RegistrationResult(val user: User)
-
-enum class EmailCodePurpose(val key: String, val label: String) {
-    VERIFY("verify", "подтверждения почты"),
-    RESET("reset", "восстановления пароля"),
-}
-
 class Repository(context: Context) {
     private val appContext = context.applicationContext
     private val db = Db(appContext)
@@ -46,19 +40,16 @@ class Repository(context: Context) {
     private val prefs = appContext.getSharedPreferences("startline", Context.MODE_PRIVATE)
     private val watchOAuth = WatchOAuthManager(appContext)
     private val watchSync = WatchSync(watchOAuth)
-    private val mailStore = MailSettingsStore(appContext)
     private val syncMutex = Mutex()
 
     /** Расшифрованный профиль в памяти: не дёргаем Android Keystore при каждой перезагрузке экранов. */
     private val profileCache = HashMap<Long, Profile>()
 
-    fun mailConfig(): MailConfig = mailStore.load()
-
     fun logError(source: String, message: String) = DiagnosticsLog.record(prefs, source, message)
     fun diagnostics(): List<String> = DiagnosticsLog.read(prefs)
     fun clearDiagnostics() = DiagnosticsLog.clear(prefs)
 
-    // ---------- session ----------
+    // ---------- session / аккаунт ----------
 
     fun currentUser(): User? {
         val id = prefs.getLong("session_user_id", 0L)
@@ -66,7 +57,7 @@ class Repository(context: Context) {
         return db.userById(id)
     }
 
-    /** Минимальная длина пароля и простейшие запреты; проверяется при регистрации и смене пароля. */
+    /** Минимальная длина пароля и простейшие запреты; проверяется до запроса в Supabase и для локального fallback. */
     fun validatePassword(password: String, email: String = "") {
         require(password.length >= MIN_PASSWORD_LENGTH) {
             "Пароль должен быть не короче $MIN_PASSWORD_LENGTH символов"
@@ -80,37 +71,125 @@ class Repository(context: Context) {
         }
     }
 
-    fun register(email: String, password: String): RegistrationResult {
-        val normalized = normalizeEmail(email)
-        validatePassword(password, normalized)
-        if (db.findUser(normalized) != null) throw IllegalArgumentException("Аккаунт с таким email уже существует")
-        val hash = PasswordHasher.encode(password)
-        val user = db.createUser(normalized, hash, "") ?: throw IllegalStateException("Не удалось создать аккаунт")
-        db.saveProfile(Profile(userId = user.id))
-        prefs.edit().putLong("session_user_id", user.id).apply()
-        return RegistrationResult(user)
+    /** Нормализованный email (нижний регистр, без пробелов); бросает исключение, если формат неверный. */
+    fun normalizeEmailOrThrow(email: String): String {
+        val normalized = email.trim().lowercase()
+        require(normalized.matches(Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"))) { "Введите корректный email" }
+        return normalized
     }
 
-    fun login(email: String, password: String): User {
-        val normalized = normalizeEmail(email)
+    private fun setSession(userId: Long) {
+        prefs.edit().putLong("session_user_id", userId).apply()
+    }
+
+    /**
+     * Связывает данные с пользователем Supabase Auth по нормализованному email:
+     * находит локального пользователя (в т. ч. созданного до 1.0.7) или создаёт нового
+     * с пустым локальным хешем и сохраняет remote_id (UUID Supabase).
+     */
+    @Synchronized
+    fun linkSupabaseUser(email: String, remoteId: String): User {
+        val normalized = normalizeEmailOrThrow(email)
+        val existing = db.findUser(normalized)
+        val user = if (existing != null) {
+            db.setRemoteId(existing.user.id, remoteId)
+            existing.user
+        } else {
+            db.createUser(normalized, "", "", remoteId)
+                ?: throw IllegalStateException("Не удалось создать локальный профиль")
+        }
+        if (db.profile(user.id) == null) db.saveProfile(Profile(userId = user.id))
+        setSession(user.id)
+        setPendingEmail(null)
+        clearPendingRecovery()
+        // После входа через Supabase старый локальный пароль (если был) больше не нужен.
+        runCatching { db.updateUserPassword(user.id, "", "") }
+        return user
+    }
+
+    /** Локальная регистрация — только если Supabase Auth не настроен (fallback). */
+    fun registerLocal(email: String, password: String): User {
+        val normalized = normalizeEmailOrThrow(email)
+        validatePassword(password, normalized)
+        if (db.findUser(normalized) != null) throw IllegalArgumentException("Аккаунт с таким email уже существует")
+        val user = db.createUser(normalized, PasswordHasher.encode(password), "")
+            ?: throw IllegalStateException("Не удалось создать аккаунт")
+        db.saveProfile(Profile(userId = user.id))
+        setSession(user.id)
+        return user
+    }
+
+    /** Локальный вход — fallback без Supabase и для старых локальных аккаунтов. */
+    fun loginLocal(email: String, password: String): User {
+        val normalized = normalizeEmailOrThrow(email)
         val record = db.findUser(normalized) ?: throw IllegalArgumentException("Аккаунт не найден")
         val stored = record.passwordHash
+        if (stored.isBlank()) throw IllegalArgumentException("Для этого аккаунта вход только через Supabase")
         val ok = when {
             stored.startsWith(PasswordHasher.CURRENT_ALGORITHM + "$") -> PasswordHasher.verify(password, stored)
             else -> PasswordHasher.verifyLegacy(password, record.salt, stored)
         }
         if (!ok) throw IllegalArgumentException("Неверный пароль")
-        // Миграция старого формата/меньшего числа итераций на актуальный хеш.
         val isLegacy = !stored.startsWith(PasswordHasher.CURRENT_ALGORITHM + "$")
         if (isLegacy || PasswordHasher.needsRehash(stored)) {
             db.updateUserPassword(record.user.id, PasswordHasher.encode(password))
         }
-        prefs.edit().putLong("session_user_id", record.user.id).apply()
+        setSession(record.user.id)
+        setPendingEmail(null)
         return record.user
+    }
+
+    /** Проверка пароля старого локального аккаунта без входа (для привязки к Supabase). */
+    fun verifyLocalPassword(email: String, password: String): Boolean {
+        val normalized = email.trim().lowercase()
+        val record = db.findUser(normalized) ?: return false
+        val stored = record.passwordHash
+        if (stored.isBlank()) return false
+        return if (stored.startsWith(PasswordHasher.CURRENT_ALGORITHM + "$")) {
+            PasswordHasher.verify(password, stored)
+        } else {
+            PasswordHasher.verifyLegacy(password, record.salt, stored)
+        }
     }
 
     fun logout() {
         prefs.edit().remove("session_user_id").apply()
+    }
+
+    // ---------- подтверждение почты и сброс пароля (Supabase Auth) ----------
+
+    fun pendingEmail(): String = prefs.getString("pending_email", "").orEmpty()
+    fun setPendingEmail(email: String?) {
+        val editor = prefs.edit()
+        if (email.isNullOrBlank()) editor.remove("pending_email") else editor.putString("pending_email", email)
+        editor.apply()
+    }
+
+    /** Запоминает, что пользователь запросил сброс пароля: по deep-link с code понимаем, что это recovery. */
+    fun markPasswordRecovery(email: String) {
+        prefs.edit()
+            .putString("recovery_email", email)
+            .putLong("recovery_requested_at", System.currentTimeMillis())
+            .apply()
+    }
+
+    fun pendingRecoveryEmail(maxAgeMs: Long = RECOVERY_REQUEST_TTL_MS): String? {
+        val at = prefs.getLong("recovery_requested_at", 0L)
+        if (at <= 0L || System.currentTimeMillis() - at > maxAgeMs || System.currentTimeMillis() < at - 60_000L) return null
+        val email = prefs.getString("recovery_email", "").orEmpty()
+        return email.ifBlank { null }
+    }
+
+    fun clearPendingRecovery() {
+        prefs.edit().remove("recovery_email").remove("recovery_requested_at").apply()
+    }
+
+    /** Пояснение к текущему плану (адаптация по факту выполнения) для показа в календаре. */
+    fun planNote(userId: Long): String = prefs.getString("plan_note_$userId", "").orEmpty()
+    fun setPlanNote(userId: Long, note: String?) {
+        val editor = prefs.edit()
+        if (note.isNullOrBlank()) editor.remove("plan_note_$userId") else editor.putString("plan_note_$userId", note)
+        editor.apply()
     }
 
     fun isOnboarded(): Boolean = prefs.getBoolean("onboarded", false)
@@ -127,101 +206,6 @@ class Repository(context: Context) {
     fun isAppLockEnabled(): Boolean = prefs.getBoolean("app_lock", false)
     fun setAppLockEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("app_lock", enabled).apply()
-    }
-
-    // ---------- email verification / password reset ----------
-
-    /**
-     * Генерирует одноразовый 6-значный код, сохраняет только его хеш (TTL 10 минут)
-     * и отправляет письмо. Пароль аккаунта в письмо не попадает.
-     */
-    fun issueEmailCode(email: String, purpose: EmailCodePurpose): Result<Unit> = runCatching {
-        val normalized = normalizeEmail(email)
-        val user = db.findUser(normalized) ?: throw IllegalArgumentException("Аккаунт не найден")
-        if (purpose == EmailCodePurpose.VERIFY && user.user.emailVerified) {
-            throw IllegalStateException("Почта уже подтверждена")
-        }
-        val now = System.currentTimeMillis()
-        val existing = db.emailCode(normalized)
-        if (existing != null && existing.purpose == purpose.key) {
-            val elapsed = now - existing.sentAt
-            if (elapsed in 0 until RESEND_COOLDOWN_MS) {
-                val waitSec = ((RESEND_COOLDOWN_MS - elapsed) / 1000L).coerceAtLeast(1L)
-                throw IllegalStateException("Код уже отправлен. Повторить можно через $waitSec с")
-            }
-        }
-        val config = mailConfig()
-        if (!config.isConfigured) {
-            throw IllegalStateException("Почта не настроена: укажите SMTP в Профиле → «Почта (SMTP)»")
-        }
-        val code = String.format(java.util.Locale.US, "%06d", SecureRandom().nextInt(1_000_000))
-        val codeHash = PasswordHasher.encode(code, OTP_ITERATIONS)
-        val ttlMs = WelcomeMail.CODE_TTL_MINUTES * 60_000L
-        db.saveEmailCode(normalized, purpose.key, codeHash, now + ttlMs, now)
-        val subject = if (purpose == EmailCodePurpose.RESET) WelcomeMail.RESET_SUBJECT else WelcomeMail.SUBJECT
-        try {
-            MailSender(config).send(normalized, subject, WelcomeMail.body(normalized, code, purpose = purpose.label))
-        } catch (e: Exception) {
-            db.deleteEmailCode(normalized)
-            throw e
-        }
-    }
-
-    /**
-     * Проверяет одноразовый код: срок действия, не более 5 попыток, одноразовость.
-     * @return нормализованный email владельца кода
-     */
-    fun consumeEmailCode(email: String, purpose: EmailCodePurpose, code: String): String {
-        val normalized = normalizeEmail(email)
-        val record = db.emailCode(normalized) ?: throw IllegalArgumentException("Код не найден или уже использован")
-        if (record.purpose != purpose.key) throw IllegalArgumentException("Неверный тип кода")
-        val now = System.currentTimeMillis()
-        if (record.expiresAt < now) {
-            db.deleteEmailCode(normalized)
-            throw IllegalArgumentException("Срок действия кода истёк — запросите новый")
-        }
-        if (record.attempts >= MAX_OTP_ATTEMPTS) {
-            db.deleteEmailCode(normalized)
-            throw IllegalArgumentException("Слишком много попыток — запросите новый код")
-        }
-        val candidate = code.trim()
-        if (candidate.length != 6 || !candidate.all { it.isDigit() } || !PasswordHasher.verify(candidate, record.codeHash)) {
-            db.incrementEmailCodeAttempts(normalized)
-            throw IllegalArgumentException("Неверный код")
-        }
-        db.deleteEmailCode(normalized)
-        return normalized
-    }
-
-    fun verifyEmail(email: String, code: String): User {
-        val normalized = consumeEmailCode(email, EmailCodePurpose.VERIFY, code)
-        val record = db.findUser(normalized) ?: throw IllegalArgumentException("Аккаунт не найден")
-        db.setEmailVerified(record.user.id, true)
-        return record.user.copy(emailVerified = true)
-    }
-
-    fun resetPassword(email: String, code: String, newPassword: String) {
-        val normalized = normalizeEmail(email)
-        validatePassword(newPassword, normalized)
-        consumeEmailCode(normalized, EmailCodePurpose.RESET, code)
-        val record = db.findUser(normalized) ?: throw IllegalArgumentException("Аккаунт не найден")
-        db.updateUserPassword(record.user.id, PasswordHasher.encode(newPassword))
-        db.setEmailVerified(record.user.id, true)
-    }
-
-    // ---------- mail settings ----------
-
-    fun saveMailSettings(config: MailConfig) {
-        mailStore.save(config)
-    }
-
-    /** Проверка настроек: письмо уходит на адрес отправителя. */
-    fun sendTestMail(config: MailConfig = mailConfig()): Result<Unit> = runCatching {
-        MailSender(config).send(
-            config.from,
-            "StartLine: проверка почты",
-            "Проверка настроек SMTP. Если вы видите это письмо, сервер работает.",
-        )
     }
 
     // ---------- profile ----------
@@ -453,14 +437,60 @@ class Repository(context: Context) {
 
     @Synchronized
     fun generatePlan(userId: Long): List<Workout> {
-        val profile = profile(userId)
+        var profile = profile(userId)
         val today = LocalDate.now()
         val activities = activities(userId, null, 400)
         val fatigue = FatigueEngine.compute(activities, wellness(userId, 120), today)
         val races = races(userId)
-        val plan = PlanEngine.generate(profile, fatigue, races, today, strengthAnchorDay = today)
-        db.replaceWorkouts(userId, plan)
+        val oldWorkouts = db.workouts(userId)
+
+        // Первая генерация: фиксируем понедельник текущей недели как якорь блоков и волн разгрузок.
+        if (profile.waveAnchorEpochDay <= 0L) {
+            profile = profile.copy(waveAnchorEpochDay = today.with(java.time.DayOfWeek.MONDAY).toEpochDay())
+            saveProfile(profile)
+        }
+
+        // Адаптация по факту: недовыполненная/пропущенная качественная тренировка снижает
+        // интенсивность следующей; повторная пересборка плана не накапливает снижение.
+        val feedback = executionFeedback(userId, oldWorkouts, activities, today)
+
+        val plan = PlanEngine.generate(
+            profile = profile,
+            fatigue = fatigue,
+            races = races,
+            today = today,
+            strengthAnchorDay = today,
+            feedback = feedback,
+        )
+        db.replaceWorkouts(userId, plan, today)
+        setPlanNote(userId, feedback.note.takeIf { feedback.needsAdjustment })
         return db.workouts(userId)
+    }
+
+    private fun executionFeedback(
+        userId: Long,
+        workouts: List<Workout>,
+        activities: List<Activity>,
+        today: LocalDate,
+    ): ExecutionFeedback {
+        val match = ExecutionAnalyzer.latestQualityMatch(workouts, activities, today)
+        val missed = ExecutionAnalyzer.latestMissed(workouts, activities, today)
+        if (match == null) {
+            return missed?.let { ExecutionAnalyzer.evaluateMissed(it) } ?: ExecutionFeedback()
+        }
+        if (missed != null && missed.date.isAfter(match.workout.date)) {
+            return ExecutionAnalyzer.evaluateMissed(missed)
+        }
+        val evalKey = "exec_eval_$userId"
+        if (prefs.getString(evalKey, "") == match.activity.id) {
+            return ExecutionFeedback.fromJson(prefs.getString("exec_feedback_$userId", null)) ?: ExecutionFeedback()
+        }
+        val fb = ExecutionAnalyzer.evaluateDone(match.workout, match.activity)
+        prefs.edit()
+            .putString(evalKey, match.activity.id)
+            .putString("exec_feedback_$userId", fb.toJson())
+            .apply()
+        return fb
     }
 
     // ---------- AI ----------
@@ -518,20 +548,15 @@ class Repository(context: Context) {
         return AiClient().listModels(baseUrl, apiKey, provider.id)
     }
 
-    private fun normalizeEmail(email: String): String {
-        val normalized = email.trim().lowercase()
-        require(normalized.matches(Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"))) { "Введите корректный email" }
-        return normalized
-    }
-
     companion object {
-        const val MIN_PASSWORD_LENGTH = 10
-        const val RESEND_COOLDOWN_MS = 60_000L
-        const val MAX_OTP_ATTEMPTS = 5
-        const val OTP_ITERATIONS = 120_000
+        /** Минимальная длина пароля (Supabase Auth + локальный fallback). */
+        const val MIN_PASSWORD_LENGTH = 8
+        /** Сколько действует пометка «запрошен сброс пароля» для распознавания recovery deep-link. */
+        const val RECOVERY_REQUEST_TTL_MS = 60 * 60 * 1000L
         private val COMMON_PASSWORDS = setOf(
-            "1234567890", "0123456789", "password12", "password123", "qwerty12345",
-            "qwertyuiop", "1111111111", "startline1", "startline12", "password1!",
+            "12345678", "123456789", "1234567890", "0123456789", "password", "password1", "password12",
+            "password123", "qwerty123", "qwerty12345", "qwertyuiop", "11111111", "1111111111",
+            "startline1", "startline12", "password1!",
         )
     }
 }

@@ -41,6 +41,10 @@ object SettingsBackup {
         root.put("aiBaseUrl", profile.aiBaseUrl)
         root.put("aiModel", profile.aiModel)
         root.put("aiAnonymize", profile.aiAnonymize)
+        root.put("periodization", profile.periodization)
+        root.put("loadWeeksBeforeUnload", profile.loadWeeksBeforeUnload)
+        root.put("bikeDaysMask", profile.bikeDaysMask)
+        root.put("waveAnchorEpochDay", profile.waveAnchorEpochDay)
         if (includeKeys) {
             root.put("intervalsKey", profile.intervalsKey)
             root.put("aiKey", profile.aiKey)
@@ -96,6 +100,10 @@ object SettingsBackup {
             aiModel = root.optString("aiModel").ifBlank { "deepseek/deepseek-chat-v3-0324:free" },
             aiKey = root.optString("aiKey"),
             aiAnonymize = if (root.has("aiAnonymize")) root.optBoolean("aiAnonymize", true) else true,
+            periodization = root.optString("periodization").takeIf { it.isNotBlank() } ?: "VOLUME_FIRST",
+            loadWeeksBeforeUnload = (intOrNull("loadWeeksBeforeUnload") ?: 3).coerceIn(1, 4),
+            bikeDaysMask = (intOrNull("bikeDaysMask") ?: 0).coerceIn(0, 127),
+            waveAnchorEpochDay = root.optLong("waveAnchorEpochDay", 0L).coerceAtLeast(0L),
         )
     }
 }
