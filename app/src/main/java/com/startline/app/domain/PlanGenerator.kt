@@ -12,8 +12,11 @@ import kotlin.math.roundToInt
 
 /**
  * Генератор плана (по умолчанию 4 недели) с видимыми блоками периодизации:
- *  - схема периодизации из [PeriodizationScheme] (классическая объём→интенсивность,
- *    обратная МПК→объём, поляризованная 80/20, двойной порог);
+ *  - схемы периодизации из [PeriodizationScheme]: классическая объём→интенсивность,
+ *    обратная МПК→объём, поляризованная 80/20, двойной порог (2 двойных дня) и
+ *    пороговая неделя Onus / Norwegian singles (3 пороговые сессии);
+ *  - пороговая интенсивность чуть ниже LT2 (темп ~+5…+15 с/км к ПАНО, RPE 5/10,
+ *    пульс на 10–15 ниже ПАНО), лёгкие и длительные — не выше 70 % макс. пульса;
  *  - волна разгрузок: [Profile.loadWeeksBeforeUnload] нагрузочных недель + 1 разгрузочная
  *    (объём и нагрузка ×0.72, качественные сессии заменяются лёгкими);
  *  - дни велотренировок из [Profile.bikeDaysMask] (остальные дни — бег/силовая,
@@ -33,8 +36,8 @@ object PlanEngine {
         val dayOffset: Int,
         val sport: Sport,
         val role: SlotRole,
-        /** Слот второй качественной тренировки (поляризованная схема / двойной порог). */
-        val secondaryQuality: Boolean = false,
+        /** 0 — не качественный слот; 1 — вторая качественная сессия; 2 — третья (Norwegian singles). */
+        val qualitySlot: Int = 0,
     )
 
     private val QUALITY_TYPES = setOf("vo2", "threshold", "tempo", "sweetspot", "bike_vo2")
@@ -65,6 +68,9 @@ object PlanEngine {
             else -> 1.08
         }
         val slots = allocateSlots(profile, scheme)
+        val hasSecondaryQuality = slots.any { it.qualitySlot > 0 }
+        val thresholdScheme = scheme == PeriodizationScheme.DOUBLE_THRESHOLD ||
+            scheme == PeriodizationScheme.NORWEGIAN_SINGLES
         val slowdown = feedback.intensitySlowdown.coerceIn(0.0, 0.15)
         val powerFactor = feedback.powerFactor.coerceIn(0.80, 1.0)
 
@@ -126,14 +132,20 @@ object PlanEngine {
                 duration: Int = 45,
                 load: Double = 45.0,
                 title: String = "Лёгкий бег",
-                desc: String = "Спокойный бег Z2, дыхание ровное. В конце можно 4×20 сек ускорения.",
-                zone: Int = 2,
+                desc: String = "Очень легко (Z1–Z2): темп не быстрее 70 % макс. пульса — это ограничитель, а не цель. " +
+                    "Дыхание ровное, можно говорить; в конце можно 4×20 сек ускорения.",
             ) {
-                add(day, Sport.RUN, "easy", title, desc, duration, runHrTarget(profile, (zone - 1).coerceIn(0, 4)), load, zoneIndex = zone)
+                add(day, Sport.RUN, "easy", title, desc, duration, easyHrTarget(profile), load, zoneIndex = 2)
             }
 
-            fun addLongRun(day: Int, duration: Int, load: Double, desc: String) {
-                add(day, Sport.RUN, "long", "Длинная пробежка", desc, duration, runHrTarget(profile, 1), load, zoneIndex = 2)
+            fun addLongRun(
+                day: Int,
+                duration: Int,
+                load: Double,
+                desc: String,
+                title: String = "Длинная пробежка",
+            ) {
+                add(day, Sport.RUN, "long", title, desc, duration, easyHrTarget(profile), load, zoneIndex = 2)
             }
 
             /** Качественная беговая работа: число повторов и темп меняются по ExecutionFeedback. */
@@ -151,6 +163,8 @@ object PlanEngine {
                 durationMin: Int,
                 load: Double,
                 tail: String = "",
+                fastSecOffset: Int? = null,
+                slowSecOffset: Int? = null,
             ) {
                 val adjustedReps = (reps + feedback.repsDelta).coerceAtLeast(1)
                 val repLabel = if (repSec % 60 == 0) "${repSec / 60} мин" else "$repSec сек"
@@ -165,8 +179,11 @@ object PlanEngine {
                     if (tail.isNotBlank()) append(" ").append(tail)
                 }
                 val target = when {
+                    fastSecOffset != null && slowSecOffset != null ->
+                        runPaceOffsetTarget(profile, fastSecOffset, slowSecOffset, slowdown)
                     zone >= 5 -> runPaceTarget(profile, 0.90 * (1.0 + slowdown), 0.95 * (1.0 + slowdown))
-                    zone == 4 -> runPaceTarget(profile, 0.98 * (1.0 + slowdown), 1.02 * (1.0 + slowdown))
+                    // Порог: чуть ниже верхнего порога (LT2) — примерно +5…+15 с/км к темпу ПАНО.
+                    zone == 4 -> runPaceOffsetTarget(profile, 5, 15, slowdown)
                     else -> runHrTarget(profile, zone - 1)
                 }
                 add(
@@ -198,6 +215,43 @@ object PlanEngine {
                 )
             }
 
+            /**
+             * Двойной пороговый день (Onus Athletics / норвежский метод): утром длинные
+             * отрезки в нижней части пороговой зоны, через 5–8 ч — короткие чуть быстрее,
+             * ближе к верхнему порогу. Две сессии в один день.
+             */
+            fun addDoubleThresholdDay(
+                day: Int,
+                titlePrefix: String,
+                amReps: Int,
+                amRepSec: Int,
+                amRestSec: Int,
+                amDuration: Int,
+                amLoad: Double,
+                pmReps: Int,
+                pmRepSec: Int,
+                pmRestSec: Int,
+                pmDuration: Int,
+                pmLoad: Double,
+            ) {
+                runQuality(
+                    day, "threshold", "$titlePrefix (утро)", "Разминка 15 мин",
+                    amReps, amRepSec, amRestSec, 4, "Z4 ниже ПАНО", "заминка 10 мин",
+                    amDuration, amLoad,
+                    "Двойной порог, 1-я сессия дня: длинные отрезки в нижней части порога. " +
+                        thresholdCue(profile),
+                    fastSecOffset = 8, slowSecOffset = 16,
+                )
+                runQuality(
+                    day, "threshold", "$titlePrefix (вечер)", "Разминка 10 мин",
+                    pmReps, pmRepSec, pmRestSec, 4, "Z4 ближе к верхнему порогу", "заминка 5 мин",
+                    pmDuration, pmLoad,
+                    "Двойной порог, 2-я сессия через 5–8 ч: короткие отрезки чуть быстрее. " +
+                        thresholdCue(profile),
+                    fastSecOffset = 0, slowSecOffset = 8,
+                )
+            }
+
             fun addHighRun(day: Int, focus: TrainingFocus, blockTitle: String) {
                 when (focus) {
                     TrainingFocus.AEROBIC -> {
@@ -205,6 +259,7 @@ object PlanEngine {
                             runQuality(
                                 day, "tempo", "Аэробный темп", "Разминка 15 мин", 2, 720, 180, 3,
                                 "Z3 (аэробный темп)", "заминка 10 мин", 50, 70.0,
+                                "Спокойный устойчивый темп ниже порога; можно говорить короткими фразами.",
                             )
                         } else {
                             runQuality(
@@ -214,83 +269,157 @@ object PlanEngine {
                             )
                         }
                     }
-                    TrainingFocus.THRESHOLD -> when (blockTitle) {
-                        "Втягивание в порог" -> runQuality(
-                            day, "threshold", "Пороговая работа", "Разминка 15 мин", 2, 600, 120, 4,
-                            "Z4 (ПАНО)", "заминка 10 мин", 50, 78.0,
-                            "Темп чуть медленнее порога, задача — привыкнуть к работе на ПАНО.",
-                        )
-                        "Двойной порог" -> runQuality(
-                            day, "threshold", "Пороговая работа №1", "Разминка 15 мин", 4, 360, 120, 4,
-                            "Z4 (ПАНО)", "заминка 10 мин", 56, 90.0,
-                            "Двойной порог: вторая пороговая сессия недели — короче и под контролем пульса.",
-                        )
-                        else -> runQuality(
-                            day, "threshold", "Пороговая работа", "Разминка 15 мин", 3, 480, 120, 4,
-                            "Z4 (ПАНО)", "заминка 10 мин", 55, 86.0,
-                        )
+                    TrainingFocus.THRESHOLD -> {
+                        when {
+                            scheme == PeriodizationScheme.DOUBLE_THRESHOLD && hasSecondaryQuality && !recovery -> {
+                                addDoubleThresholdDay(
+                                    day, "Двойной порог №1",
+                                    4, 360, 120, 55, 82.0,
+                                    5, 120, 60, 38, 44.0,
+                                )
+                            }
+                            scheme == PeriodizationScheme.NORWEGIAN_SINGLES -> {
+                                if (blockTitle == "Втягивание в порог") {
+                                    runQuality(
+                                        day, "threshold", "Пороговая работа: 3×8 мин", "Разминка 15 мин",
+                                        3, 480, 120, 4, "Z4 чуть ниже ПАНО", "заминка 10 мин", 52, 78.0,
+                                        "Norwegian singles: ~24 мин пороговой работы. " + thresholdCue(profile),
+                                    )
+                                } else {
+                                    runQuality(
+                                        day, "threshold", "Пороговая работа: 3×10 мин", "Разминка 15 мин",
+                                        3, 600, 120, 4, "Z4 чуть ниже ПАНО", "заминка 10 мин", 55, 86.0,
+                                        "Norwegian singles: ~30 мин пороговой работы. " + thresholdCue(profile),
+                                    )
+                                }
+                            }
+                            blockTitle == "Втягивание в порог" -> runQuality(
+                                day, "threshold", "Пороговая работа", "Разминка 15 мин",
+                                2, 600, 120, 4, "Z4 чуть ниже ПАНО", "заминка 10 мин", 50, 78.0,
+                                "Темп чуть медленнее порога, задача — привыкнуть к работе на ПАНО. " +
+                                    thresholdCue(profile),
+                            )
+                            blockTitle == "Двойной порог" -> runQuality(
+                                day, "threshold", "Пороговая работа №1", "Разминка 15 мин",
+                                4, 360, 120, 4, "Z4 чуть ниже ПАНО", "заминка 10 мин", 56, 90.0,
+                                thresholdCue(profile),
+                            )
+                            else -> runQuality(
+                                day, "threshold", "Пороговая работа", "Разминка 15 мин",
+                                3, 480, 120, 4, "Z4 чуть ниже ПАНО", "заминка 10 мин", 55, 86.0,
+                                thresholdCue(profile),
+                            )
+                        }
                     }
                     TrainingFocus.THRESHOLD_VO2 -> runQuality(
                         day, "threshold", "Пороговая работа", "Разминка 15 мин", 3, 480, 120, 4,
-                        "Z4 (ПАНО)", "заминка 10 мин", 55, 86.0,
+                        "Z4 чуть ниже ПАНО", "заминка 10 мин", 55, 86.0, thresholdCue(profile),
                     )
                     TrainingFocus.VO2 -> {
+                        val tail = "Темп задавайте от соревновательного темпа 3–5 км, а не от VO2max с часов (Onus Athletics)."
                         if (blockTitle == "Блок МПК №2") {
                             runQuality(
                                 day, "vo2", "Интервалы VO2max", "Разминка 15 мин", 6, 180, 120, 5,
-                                "Z5 (МПК)", "заминка 10 мин", 56, 96.0,
+                                "Z5 (МПК)", "заминка 10 мин", 56, 96.0, tail,
                             )
                         } else {
                             runQuality(
                                 day, "vo2", "Интервалы VO2max", "Разминка 15 мин", 5, 180, 120, 5,
-                                "Z5 (МПК)", "заминка 10 мин", 52, 86.0,
+                                "Z5 (МПК)", "заминка 10 мин", 52, 86.0, tail,
                             )
                         }
                     }
                     TrainingFocus.POLARIZED -> runQuality(
                         day, "vo2", "Интервалы VO2max", "Разминка 15 мин", 5, 180, 120, 5,
                         "Z5 (МПК)", "заминка 10 мин", 52, 86.0,
-                        "Поляризованная неделя: остальные беговые тренировки — лёгкий объём Z1–Z2.",
+                        "Поляризованная неделя: остальные беговые тренировки — лёгкий объём Z1–Z2 " +
+                            "(≤70 % макс. пульса). Темп быстрых отрезков — от соревновательного темпа 3–5 км.",
                     )
                     TrainingFocus.RACE_SPECIFIC -> runQuality(
                         day, "threshold", "Специфика гонки: темповые отрезки", "Разминка 15 мин", 4, 240, 120, 4,
                         "Z4 (гоночный темп)", "заминка 10 мин", 52, 80.0,
                         "Работайте в целевом темпе старта, без ускорений в конце отрезков.",
+                        fastSecOffset = -5, slowSecOffset = 5,
                     )
                     else -> addEasyRun(day)
                 }
             }
 
-            fun addSecondQuality(day: Int, focus: TrainingFocus, blockTitle: String) {
+            fun addSecondQuality(day: Int, focus: TrainingFocus, blockTitle: String, ordinal: Int) {
                 when (focus) {
                     TrainingFocus.POLARIZED -> runQuality(
                         day, "threshold", "Порог: темповые отрезки", "Разминка 15 мин", 2, 900, 180, 4,
-                        "Z4 (ПАНО)", "заминка 10 мин", 56, 84.0,
-                        "Вторая качественная недели: порог, без гонки за темпом.",
+                        "Z4 чуть ниже ПАНО", "заминка 10 мин", 56, 84.0,
+                        "Вторая качественная недели: порог, без гонки за темпом. " + thresholdCue(profile),
                     )
-                    TrainingFocus.THRESHOLD -> when (blockTitle) {
-                        "Втягивание в порог" -> runQuality(
-                            day, "threshold", "Пороговая работа №2", "Разминка 15 мин", 2, 600, 120, 4,
-                            "Z4 (ПАНО)", "заминка 10 мин", 48, 72.0,
-                            "Вторая пороговая недели — короче первой.",
-                        )
-                        "Двойной порог" -> runQuality(
-                            day, "threshold", "Пороговая работа №2", "Разминка 15 мин", 4, 360, 120, 4,
-                            "Z4 (ПАНО)", "заминка 10 мин", 54, 84.0,
-                            "Вторая пороговая недели; следите за пульсом и самочувствием.",
-                        )
-                        else -> runQuality(
-                            day, "threshold", "Пороговая работа №2", "Разминка 15 мин", 3, 480, 120, 4,
-                            "Z4 (ПАНО)", "заминка 10 мин", 52, 80.0,
-                        )
+                    TrainingFocus.THRESHOLD -> {
+                        when {
+                            scheme == PeriodizationScheme.NORWEGIAN_SINGLES -> {
+                                if (ordinal >= 2) {
+                                    runQuality(
+                                        day, "threshold", "Пороговая работа: 10×3 мин", "Разминка 15 мин",
+                                        10, 180, 60, 4, "Z4 чуть ниже ПАНО", "заминка 10 мин", 55, 84.0,
+                                        "Norwegian singles: короткие отрезки, ~30 мин работы. " + thresholdCue(profile),
+                                    )
+                                } else {
+                                    runQuality(
+                                        day, "threshold", "Пороговая работа: 5×6 мин", "Разминка 15 мин",
+                                        5, 360, 120, 4, "Z4 чуть ниже ПАНО", "заминка 10 мин", 55, 84.0,
+                                        "Norwegian singles: ~30 мин пороговой работы. " + thresholdCue(profile),
+                                    )
+                                }
+                            }
+                            scheme == PeriodizationScheme.DOUBLE_THRESHOLD && hasSecondaryQuality && !recovery -> {
+                                addDoubleThresholdDay(
+                                    day, "Двойной порог №2",
+                                    3, 480, 120, 54, 82.0,
+                                    6, 120, 60, 38, 46.0,
+                                )
+                            }
+                            blockTitle == "Втягивание в порог" -> runQuality(
+                                day, "threshold", "Пороговая работа №2", "Разминка 15 мин", 2, 600, 120, 4,
+                                "Z4 чуть ниже ПАНО", "заминка 10 мин", 48, 72.0,
+                                "Вторая пороговая недели — короче первой. " + thresholdCue(profile),
+                            )
+                            blockTitle == "Двойной порог" -> runQuality(
+                                day, "threshold", "Пороговая работа №2", "Разминка 15 мин", 4, 360, 120, 4,
+                                "Z4 чуть ниже ПАНО", "заминка 10 мин", 54, 84.0,
+                                "Вторая пороговая недели; следите за пульсом и самочувствием. " + thresholdCue(profile),
+                            )
+                            else -> runQuality(
+                                day, "threshold", "Пороговая работа №2", "Разминка 15 мин", 3, 480, 120, 4,
+                                "Z4 чуть ниже ПАНО", "заминка 10 мин", 52, 80.0, thresholdCue(profile),
+                            )
+                        }
                     }
-                    TrainingFocus.THRESHOLD_VO2 -> runQuality(
-                        day, "vo2", "Интервалы VO2max", "Разминка 15 мин", 5, 180, 120, 5,
-                        "Z5 (МПК)", "заминка 10 мин", 52, 84.0,
-                    )
+                    TrainingFocus.THRESHOLD_VO2 -> {
+                        if (scheme == PeriodizationScheme.NORWEGIAN_SINGLES) {
+                            if (ordinal >= 2) {
+                                runQuality(
+                                    day, "threshold", "Пороговая работа: 5×6 мин", "Разминка 10 мин",
+                                    5, 360, 120, 4, "Z4 чуть ниже ПАНО", "заминка 10 мин", 55, 82.0,
+                                    "Norwegian singles: ~30 мин пороговой работы. " + thresholdCue(profile),
+                                )
+                            } else {
+                                runQuality(
+                                    day, "vo2", "Интервалы VO2max", "Разминка 15 мин", 5, 180, 120, 5,
+                                    "Z5 (МПК)", "заминка 10 мин", 52, 84.0,
+                                    "Темп задавайте от соревновательного темпа 3–5 км, а не от VO2max с часов (Onus Athletics).",
+                                )
+                            }
+                        } else {
+                            runQuality(
+                                day, "vo2", "Интервалы VO2max", "Разминка 15 мин", 5, 180, 120, 5,
+                                "Z5 (МПК)", "заминка 10 мин", 52, 84.0,
+                                "Темп задавайте от соревновательного темпа 3–5 км, а не от VO2max с часов (Onus Athletics).",
+                            )
+                        }
+                    }
                     TrainingFocus.RACE_SPECIFIC -> runQuality(
                         day, "threshold", "Пороговые отрезки", "Разминка 15 мин", 3, 480, 120, 4,
-                        "Z4 (ПАНО)", "заминка 10 мин", 52, 78.0,
+                        "Z4 (гоночный темп)", "заминка 10 мин", 52, 78.0,
+                        "Работайте в целевом темпе старта.",
+                        fastSecOffset = -5, slowSecOffset = 5,
                     )
                     else -> addEasyRun(day, 50, 50.0)
                 }
@@ -352,9 +481,12 @@ object PlanEngine {
                     SlotRole.STRENGTH -> {
                         if (strengthWeekOk && focus != TrainingFocus.TAPER && focus != TrainingFocus.RACE) {
                             add(
-                                day, Sport.STRENGTH, "strength", "Силовая тренировка",
-                                "Круговая: приседания, выпады, ягодичный мост, планка, тяга. 2–3 круга по 10–15 повторений, без работы до отказа.",
-                                40, "2–3 круга · 10–15 повт.", 32.0,
+                                day, Sport.STRENGTH, "strength", "Силовая тренировка (тяжёлая)",
+                                "Тяжёлая силовая: 3–4 подхода по 5–6 повторов приседаний, румынской тяги, выпадов и жима " +
+                                    "с весом ~80–85 % 1ПМ (без отказа). Onus Athletics: ставить через несколько часов после " +
+                                    "качественной тренировки или в лёгкий день, не перед ключевой сессией — тогда усталость " +
+                                    "попадает на лёгкие дни. В разгрузку и на подводке силовая снимается.",
+                                40, "3–4×5–6 · 80–85 % 1ПМ", 32.0,
                             )
                         }
                     }
@@ -365,10 +497,20 @@ object PlanEngine {
                         TrainingFocus.RACE -> addLongRun(
                             day, 40, 36.0, "Лёгкая ровная пробежка Z2, без ускорений. Ноги должны быть свежими.",
                         )
-                        else -> addLongRun(
-                            day, 100, 95.0,
-                            "Ровный бег Z2. Следите за пульсом: не уходите выше верхней границы зоны.",
-                        )
+                        else -> if (thresholdScheme) {
+                            // Onus Athletics: длительная в пороговых схемах — просто более длинный лёгкий бег.
+                            addLongRun(
+                                day, 100, 95.0,
+                                "Просто более длинный лёгкий бег: пульс не выше 70 % макс. (ограничитель, а не цель), " +
+                                    "без ускорений и без прогрессии темпа.",
+                                title = "Длинная лёгкая пробежка",
+                            )
+                        } else {
+                            addLongRun(
+                                day, 100, 95.0,
+                                "Ровный лёгкий бег: пульс не выше 70 % макс. (ограничитель, а не цель), без ускорений в конце.",
+                            )
+                        }
                     }
                     SlotRole.HIGH -> when (focus) {
                         TrainingFocus.TAPER, TrainingFocus.RACE -> add(
@@ -386,11 +528,22 @@ object PlanEngine {
                         TrainingFocus.RACE -> addEasyRun(
                             day, 35, 34.0, desc = "Спокойный бег Z2, дыхание ровное. Заминка 5 мин.",
                         )
-                        else -> addEasyRun(day)
+                        else -> if (thresholdScheme) {
+                            // Onus Athletics: одна короткая быстрая сессия в неделю (горки/ускорения) на лёгком дне.
+                            addEasyRun(
+                                day, 45, 45.0,
+                                title = "Лёгкий бег + короткие ускорения",
+                                desc = "Очень легко: пульс не выше 70 % макс. (ограничитель, а не цель). В конце " +
+                                    "6×20 сек короткие ускорения в горку или быстрые отрезки с полным отдыхом — " +
+                                    "короткая быстрая сессия недели (Onus Athletics).",
+                            )
+                        } else {
+                            addEasyRun(day)
+                        }
                     }
                     SlotRole.EXTRA -> {
-                        if (slot.secondaryQuality && focus != TrainingFocus.TAPER && focus != TrainingFocus.RACE) {
-                            addSecondQuality(day, focus, block.schemeBlockTitle)
+                        if (slot.qualitySlot > 0 && focus != TrainingFocus.TAPER && focus != TrainingFocus.RACE) {
+                            addSecondQuality(day, focus, block.schemeBlockTitle, slot.qualitySlot)
                         } else {
                             when (focus) {
                                 TrainingFocus.TAPER -> addEasyRun(day, 35, 32.0)
@@ -541,7 +694,8 @@ object PlanEngine {
      *  - Выбранные дни велотренировок ([Profile.bikeDaysMask]) занимают велосессии;
      *    при trainingDays ≥ 2 хотя бы один день остаётся беговым.
      *  - Беговые слоты: длительная (longRunDay), лёгкая, высокоинтенсивная (highIntensityDay),
-     *    вторая качественная для поляризованной/двойного порога, силовая (strengthDay), ещё лёгкие.
+     *    дополнительные качественные (поляризованная/двойной порог — один день, Norwegian singles — два),
+     *    силовая (strengthDay), ещё лёгкие.
      * Количество занятий ограничено настройкой «дней в неделю».
      */
     private fun allocateSlots(profile: Profile, scheme: PeriodizationScheme): List<PlanSlot> {
@@ -582,15 +736,30 @@ object PlanEngine {
 
         var remaining = runBudget - 3
         if (remaining > 0) {
-            val twoQuality = scheme == PeriodizationScheme.POLARIZED || scheme == PeriodizationScheme.DOUBLE_THRESHOLD
-            if (twoQuality) {
-                // Вторая качественная: первый свободный день из преференций (чт, вт, пт, ср, сб, вс, пн).
-                for (pref in listOf(3, 1, 4, 2, 5, 6, 0)) {
-                    val day = nearestFreeDay(pref, usedDays, allowed) ?: continue
-                    usedDays.add(day)
-                    slots.add(PlanSlot(day, Sport.RUN, SlotRole.EXTRA, secondaryQuality = true))
-                    remaining--
-                    break
+            // Сколько дополнительных качественных дней можно поставить: 1 — поляризованной/двойному порогу,
+            // 2 — пороговой неделе Onus / Norwegian singles (3 пороговые сессии в неделю).
+            val maxSecondary = when (scheme) {
+                PeriodizationScheme.POLARIZED, PeriodizationScheme.DOUBLE_THRESHOLD -> 1
+                PeriodizationScheme.NORWEGIAN_SINGLES -> 2
+                else -> 0
+            }
+            var placedSecondary = 0
+            if (maxSecondary > 0) {
+                // 1-я дополнительная качественная — четверг (после вторника), 2-я — суббота/пятница,
+                // чтобы пороговые сессии не шли подряд (Onus Athletics: 3 пороговые в неделю через лёгкие дни).
+                val secondaryPrefs = listOf(
+                    listOf(3, 1, 4, 2, 5, 6, 0),
+                    listOf(5, 4, 6, 2, 3, 1, 0),
+                )
+                while (placedSecondary < maxSecondary && remaining > 0 && placedSecondary < secondaryPrefs.size) {
+                    for (pref in secondaryPrefs[placedSecondary]) {
+                        val day = nearestFreeDay(pref, usedDays, allowed) ?: continue
+                        usedDays.add(day)
+                        placedSecondary++
+                        slots.add(PlanSlot(day, Sport.RUN, SlotRole.EXTRA, qualitySlot = placedSecondary))
+                        remaining--
+                        break
+                    }
                 }
             }
             if (remaining > 0 && place(SlotRole.STRENGTH, profile.strengthDay - 1)) remaining--
@@ -645,11 +814,51 @@ object PlanEngine {
         return "Пульс ${r.first}–${r.second}"
     }
 
+    /**
+     * Верхняя граница лёгкого/длительного бега по Onus Athletics: не выше ~70 % максимального пульса.
+     * Это ограничитель («speed limit»), а не целевая зона; если максимум неизвестен — ~78 % от ПАНО.
+     */
+    private fun easyHrTarget(profile: Profile): String {
+        val maxHr = profile.hrMaxRun
+        val lthr = profile.lthrRun
+        val cap = when {
+            maxHr != null && maxHr > 0 -> (maxHr * 0.70).roundToInt()
+            lthr != null && lthr > 0 -> (lthr * 0.78).roundToInt()
+            else -> null
+        }
+        return if (cap != null) "Пульс до $cap (≤70 % макс.)" else "Очень легко, по дыханию"
+    }
+
     private fun runPaceTarget(profile: Profile, fastFactor: Double, slowFactor: Double): String {
         val t = profile.thresholdPaceSec ?: return "Темп по дыханию"
         val fast = (t * fastFactor).roundToInt()
         val slow = (t * slowFactor).roundToInt()
         return "Темп ${Fmt.paceShort(fast)}–${Fmt.paceShort(slow)} /км"
+    }
+
+    /** Темп как смещение в секундах на км от темпа ПАНО (например, +5…+15 с/км — чуть ниже порога). */
+    private fun runPaceOffsetTarget(
+        profile: Profile,
+        fastOffsetSec: Int,
+        slowOffsetSec: Int,
+        slowdown: Double = 0.0,
+    ): String {
+        val t = profile.thresholdPaceSec ?: return "Темп по дыханию"
+        val base = t * (1.0 + slowdown)
+        val fast = (base + fastOffsetSec).roundToInt()
+        val slow = (base + slowOffsetSec).roundToInt()
+        return "Темп ${Fmt.paceShort(fast)}–${Fmt.paceShort(slow)} /км"
+    }
+
+    /**
+     * Подсказка для пороговых тренировок по Onus Athletics: работать чуть ниже верхнего порога (LT2),
+     * а не на пределе; пульс — потолок на 10–15 ниже ПАНО, а не цель.
+     */
+    private fun thresholdCue(profile: Profile): String {
+        val lthr = profile.lthrRun
+        val hr = if (lthr != null && lthr > 20) ", пульс ≤ ${lthr - 10} (на 10–15 ниже ПАНО)" else ""
+        return "Чуть ниже верхнего порога: ~10 с/км медленнее ПАНО, RPE 5/10$hr; " +
+            "заканчивать с ощущением «могу ещё один отрезок»."
     }
 
     /** Целевая мощность: Z5 — 105–115% FTP, Z4 (sweet spot) — 88–92% FTP; factor — поправка адаптации. */

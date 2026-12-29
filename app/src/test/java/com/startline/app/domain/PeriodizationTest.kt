@@ -24,9 +24,9 @@ class PeriodizationTest {
     private val volumeFirst = PeriodizationScheme.VOLUME_FIRST
 
     @Test
-    fun fourSchemesAreAvailableWithDistinctBlocks() {
-        assertEquals(4, PeriodizationScheme.entries.size)
-        assertEquals(4, PeriodizationScheme.entries.map { it.key }.toSet().size)
+    fun fiveSchemesAreAvailableWithDistinctBlocks() {
+        assertEquals(5, PeriodizationScheme.entries.size)
+        assertEquals(5, PeriodizationScheme.entries.map { it.key }.toSet().size)
         for (scheme in PeriodizationScheme.entries) {
             assertTrue(scheme.label.isNotBlank())
             assertTrue(scheme.description.isNotBlank())
@@ -39,12 +39,20 @@ class PeriodizationTest {
         assertEquals("Специфика гонки", volumeFirst.blocks.last().title)
         assertEquals("Блок МПК №1", PeriodizationScheme.VO2_FIRST.blocks.first().title)
         assertEquals(1, PeriodizationScheme.VO2_FIRST.blocks.first().weeks)
-        // Поляризованная: база → объём → МПК → специфика; двойной порог: 4 блока.
+        // Поляризованная: база → объём → МПК → специфика; двойной порог и singles: 4 блока.
         assertEquals(4, PeriodizationScheme.POLARIZED.blocks.size)
         assertEquals(4, PeriodizationScheme.DOUBLE_THRESHOLD.blocks.size)
+        assertEquals(4, PeriodizationScheme.NORWEGIAN_SINGLES.blocks.size)
         assertEquals(TrainingFocus.THRESHOLD_VO2, PeriodizationScheme.DOUBLE_THRESHOLD.blocks.last().focus)
+        assertEquals(TrainingFocus.THRESHOLD_VO2, PeriodizationScheme.NORWEGIAN_SINGLES.blocks.last().focus)
         assertEquals(PeriodizationScheme.VOLUME_FIRST, PeriodizationScheme.fromKey("unknown"))
         assertEquals(PeriodizationScheme.DOUBLE_THRESHOLD, PeriodizationScheme.fromKey("DOUBLE_THRESHOLD"))
+        assertEquals(PeriodizationScheme.NORWEGIAN_SINGLES, PeriodizationScheme.fromKey("NORWEGIAN_SINGLES"))
+        // Описания отражают принципы Onus Athletics: порог ниже LT2 и лёгкие не выше 70 % макс. пульса.
+        assertTrue(PeriodizationScheme.NORWEGIAN_SINGLES.description.contains("70 %"))
+        assertTrue(PeriodizationScheme.NORWEGIAN_SINGLES.description.contains("Onus"))
+        assertTrue(PeriodizationScheme.POLARIZED.description.contains("сессий"))
+        assertTrue(PeriodizationScheme.DOUBLE_THRESHOLD.description.contains("двойные"))
     }
 
     @Test

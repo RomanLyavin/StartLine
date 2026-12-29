@@ -264,15 +264,123 @@ class PlanEngineTest {
     }
 
     @Test
-    fun doubleThresholdAddsSecondThresholdSession() {
+    fun doubleThresholdUsesTwoDoubleDays() {
         val p = Profile(
             userId = 1, trainingDays = 5, longRunDay = 6, highIntensityDay = 2, strengthDay = 4,
-            periodization = "DOUBLE_THRESHOLD", loadWeeksBeforeUnload = 4,
+            periodization = "DOUBLE_THRESHOLD", loadWeeksBeforeUnload = 4, thresholdPaceSec = 240,
         )
         val w0 = week(PlanEngine.generate(p, FatigueState(ctl = 60.0), emptyList(), today, weeks = 1), 0)
         assertEquals("Втягивание в порог", w0.first().phase)
-        assertEquals(2, w0.count { it.type == "threshold" })
+        val threshold = w0.filter { it.type == "threshold" }
+        // Два двойных дня: 2 сессии в день × 2 дня = 4 пороговые тренировки (утро + вечер).
+        assertEquals(4, threshold.size)
+        val byDate = threshold.groupBy { it.date }
+        assertEquals(2, byDate.size)
+        assertTrue(byDate.values.all { it.size == 2 })
+        assertEquals(2, threshold.count { it.title.contains("(утро)") })
+        assertEquals(2, threshold.count { it.title.contains("(вечер)") })
+        assertTrue(threshold.any { it.title.contains("№1") && it.reps == 4 && it.repSec == 360 })
+        assertTrue(threshold.any { it.title.contains("№1") && it.reps == 5 && it.repSec == 120 })
+        assertTrue(threshold.any { it.title.contains("№2") && it.reps == 3 && it.repSec == 480 })
+        assertTrue(threshold.any { it.title.contains("№2") && it.reps == 6 && it.repSec == 120 })
         assertEquals(1, w0.count { it.type == "strength" })
+    }
+
+    @Test
+    fun doubleThresholdWithoutExtraQualityDayStaysSingle() {
+        val p = Profile(
+            userId = 1, trainingDays = 3, longRunDay = 6, highIntensityDay = 2, strengthDay = 4,
+            periodization = "DOUBLE_THRESHOLD", loadWeeksBeforeUnload = 4,
+        )
+        val w0 = week(PlanEngine.generate(p, FatigueState(ctl = 60.0), emptyList(), today, weeks = 1), 0)
+        assertEquals(1, w0.count { it.type == "threshold" })
+        assertTrue(w0.filter { it.type == "threshold" }.none { it.title.contains("утро") })
+    }
+
+    @Test
+    fun norwegianSinglesGivesThreeThresholdSessionsOnFiveDays() {
+        val p = Profile(
+            userId = 1, trainingDays = 5, longRunDay = 7, highIntensityDay = 2, strengthDay = 4,
+            periodization = "NORWEGIAN_SINGLES", loadWeeksBeforeUnload = 4, thresholdPaceSec = 240,
+            lthrRun = 170, hrMaxRun = 190,
+        )
+        val w0 = week(PlanEngine.generate(p, FatigueState(ctl = 60.0), emptyList(), today, weeks = 1), 0)
+        val threshold = w0.filter { it.type == "threshold" }
+        assertEquals(3, threshold.size)
+        assertEquals(3, threshold.map { it.date }.distinct().size)
+        assertTrue(threshold.any { it.title.contains("3×8") })
+        assertTrue(threshold.any { it.title.contains("5×6") })
+        assertTrue(threshold.any { it.title.contains("10×3") })
+        // Во втором блоке («Порог: 3 сессии») основная сессия — 3×10 мин.
+        val nextWeek = week(PlanEngine.generate(p, FatigueState(ctl = 60.0), emptyList(), today, weeks = 2), 1)
+        assertTrue(nextWeek.any { it.type == "threshold" && it.title.contains("3×10") })
+        assertTrue(threshold.all { it.description.contains("Чуть ниже верхнего порога") })
+        assertTrue(threshold.joinToString { it.target }, threshold.all { it.target == "Темп 4:05–4:15 /км" })
+        assertTrue(threshold.all { it.description.contains("RPE 5/10") })
+        assertTrue(threshold.all { it.description.contains("пульс ≤ 160") })
+        assertTrue(threshold.all { it.zoneIndex == 4 })
+        // Лёгкий день содержит короткую быструю сессию, длительная — лёгкий бег.
+        assertTrue(w0.any { it.type == "easy" && it.title.contains("короткие ускорения") })
+        val long = w0.first { it.type == "long" }
+        assertTrue(long.title.contains("лёгкая"))
+        assertTrue(long.target.contains("≤70 % макс."))
+    }
+
+    @Test
+    fun norwegianSinglesGivesTwoQualitySessionsOnFourDays() {
+        val p = Profile(
+            userId = 1, trainingDays = 4, longRunDay = 6, highIntensityDay = 2, strengthDay = 4,
+            periodization = "NORWEGIAN_SINGLES", loadWeeksBeforeUnload = 4,
+        )
+        val w0 = week(PlanEngine.generate(p, FatigueState(ctl = 60.0), emptyList(), today, weeks = 1), 0)
+        assertEquals(2, w0.count { it.type == "threshold" })
+        assertEquals(1, w0.count { it.type == "long" })
+        assertEquals(1, w0.count { it.type == "easy" })
+    }
+
+    @Test
+    fun thresholdTargetSlowsAndRepsDropWithFeedback() {
+        val p = Profile(
+            userId = 1, trainingDays = 5, longRunDay = 7, highIntensityDay = 2, strengthDay = 4,
+            periodization = "NORWEGIAN_SINGLES", loadWeeksBeforeUnload = 4, thresholdPaceSec = 240,
+        )
+        val fb = ExecutionFeedback(
+            needsAdjustment = true, kind = "partial", intensitySlowdown = 0.035, repsDelta = -1,
+            weekFactor = 0.95, note = "тест",
+        )
+        val threshold = week(PlanEngine.generate(p, FatigueState(ctl = 60.0), emptyList(), today, weeks = 1, feedback = fb), 0)
+            .first { it.type == "threshold" }
+        // 240 × 1.035 = 248.4 с/км → 4:13–4:23; повторов на 1 меньше (3×10 → 2×10).
+        assertEquals("Темп 4:13–4:23 /км", threshold.target)
+        assertEquals(2, threshold.reps)
+    }
+
+    @Test
+    fun easyAndLongRunsUse70PercentMaxHrCap() {
+        val p = Profile(
+            userId = 1, trainingDays = 5, longRunDay = 6, highIntensityDay = 2, strengthDay = 4,
+            hrMaxRun = 200, lthrRun = 170, loadWeeksBeforeUnload = 4,
+        )
+        val w0 = week(PlanEngine.generate(p, FatigueState(ctl = 60.0), emptyList(), today, weeks = 1), 0)
+        val easy = w0.first { it.type == "easy" }
+        val long = w0.first { it.type == "long" }
+        assertEquals("Пульс до 140 (≤70 % макс.)", easy.target)
+        assertEquals("Пульс до 140 (≤70 % макс.)", long.target)
+        assertTrue(easy.description.contains("70 %"))
+        assertTrue(long.description.contains("70 %"))
+    }
+
+    @Test
+    fun norwegianSinglesRecoveryWeekReplacesThresholdWithEasy() {
+        val p = Profile(
+            userId = 1, trainingDays = 5, longRunDay = 7, highIntensityDay = 2, strengthDay = 4,
+            periodization = "NORWEGIAN_SINGLES", loadWeeksBeforeUnload = 3,
+        )
+        val plan = PlanEngine.generate(p, FatigueState(ctl = 60.0), emptyList(), today, weeks = 4)
+        val recovery = week(plan, 3)
+        assertTrue(recovery.isNotEmpty())
+        assertTrue(recovery.all { it.phase.contains("разгрузка") })
+        assertTrue(recovery.none { it.type in setOf("threshold", "vo2", "strength") })
     }
 
     @Test
