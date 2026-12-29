@@ -135,7 +135,10 @@ object PlanEngine {
                 desc: String = "Очень легко (Z1–Z2): темп не быстрее 70 % макс. пульса — это ограничитель, а не цель. " +
                     "Дыхание ровное, можно говорить; в конце можно 4×20 сек ускорения.",
             ) {
-                add(day, Sport.RUN, "easy", title, desc, duration, easyHrTarget(profile), load, zoneIndex = 2)
+                val detailed = "Разминка: 5 мин очень легко / быстрый шаг.\n" +
+                    "Основная часть: $desc\n" +
+                    "Заминка: 5 мин очень легко, растяжка."
+                add(day, Sport.RUN, "easy", title, detailed, duration, easyHrTarget(profile), load, zoneIndex = 2)
             }
 
             fun addLongRun(
@@ -145,7 +148,10 @@ object PlanEngine {
                 desc: String,
                 title: String = "Длинная пробежка",
             ) {
-                add(day, Sport.RUN, "long", title, desc, duration, easyHrTarget(profile), load, zoneIndex = 2)
+                val detailed = "Разминка: 5 мин очень легко.\n" +
+                    "Основная часть: $desc\n" +
+                    "Заминка: 5 мин очень легко, растяжка."
+                add(day, Sport.RUN, "long", title, detailed, duration, easyHrTarget(profile), load, zoneIndex = 2)
             }
 
             /** Качественная беговая работа: число повторов и темп меняются по ExecutionFeedback. */
@@ -169,15 +175,6 @@ object PlanEngine {
                 val adjustedReps = (reps + feedback.repsDelta).coerceAtLeast(1)
                 val repLabel = if (repSec % 60 == 0) "${repSec / 60} мин" else "$repSec сек"
                 val restLabel = if (restSec % 60 == 0) "${restSec / 60} мин" else "$restSec сек"
-                val desc = buildString {
-                    append(warmup)
-                    append(" ")
-                    append("$adjustedReps×$repLabel в $zoneText")
-                    append(", отдых $restLabel")
-                    if (cooldown.isNotBlank()) append(", ").append(cooldown)
-                    append(".")
-                    if (tail.isNotBlank()) append(" ").append(tail)
-                }
                 val target = when {
                     fastSecOffset != null && slowSecOffset != null ->
                         runPaceOffsetTarget(profile, fastSecOffset, slowSecOffset, slowdown)
@@ -185,6 +182,15 @@ object PlanEngine {
                     // Порог: чуть ниже верхнего порога (LT2) — примерно +5…+15 с/км к темпу ПАНО.
                     zone == 4 -> runPaceOffsetTarget(profile, 5, 15, slowdown)
                     else -> runHrTarget(profile, zone - 1)
+                }
+                val warmupValue = warmup.removePrefix("Разминка").trim().ifBlank { "15 мин" }
+                val cooldownValue = cooldown.removePrefix("заминка").trim().ifBlank { "10 мин" }
+                val desc = buildString {
+                    append("Разминка: $warmupValue — легко (Z1–Z2), в конце 2–3 коротких ускорения.")
+                    append("\nОсновная часть: $adjustedReps×$repLabel в $zoneText, $target. ")
+                    append("Отдых между отрезками: $restLabel — трусцой/очень легко (Z1).")
+                    if (cooldown.isNotBlank()) append("\nЗаминка: $cooldownValue — очень легко (Z1), растяжка.")
+                    if (tail.isNotBlank()) append("\n").append(tail)
                 }
                 add(
                     day, Sport.RUN, type, title, desc, durationMin, target, load,
@@ -208,9 +214,13 @@ object PlanEngine {
                 val adjustedReps = (reps + feedback.repsDelta).coerceAtLeast(1)
                 val repLabel = if (repSec % 60 == 0) "${repSec / 60} мин" else "$repSec сек"
                 val restLabel = if (restSec % 60 == 0) "${restSec / 60} мин" else "$restSec сек"
-                val desc = "Разминка 15 мин, $adjustedReps×$repLabel в $zoneText, отдых $restLabel, заминка 10 мин."
+                val target = bikePowerTarget(profile, zone, powerFactor)
+                val desc = "Разминка: 15 мин легко (Z1–Z2), плавно раскрутить каденс.\n" +
+                    "Основная часть: $adjustedReps×$repLabel в $zoneText, $target. " +
+                    "Отдых между отрезками: $restLabel — очень легко (Z1).\n" +
+                    "Заминка: 10 мин очень легко (Z1)."
                 add(
-                    day, Sport.BIKE, type, title, desc, durationMin, bikePowerTarget(profile, zone, powerFactor), load,
+                    day, Sport.BIKE, type, title, desc, durationMin, target, load,
                     reps = adjustedReps, repSec = repSec, restSec = restSec, zoneIndex = zone,
                 )
             }
@@ -433,7 +443,7 @@ object PlanEngine {
                         if (focus == TrainingFocus.TAPER || focus == TrainingFocus.RACE) {
                             add(
                                 day, Sport.BIKE, "endurance", "Велосипед: аэробно",
-                                "Спокойная езда Z2, ровный каденс. Пить каждые 15–20 мин.",
+                                "Разминка: 5 мин легко (Z1).\nОсновная часть: спокойная езда Z2, ровный каденс, пить каждые 15–20 мин.\nЗаминка: 5 мин очень легко (Z1).",
                                 45, bikeHrTarget(profile, 1), 44.0, zoneIndex = 2,
                             )
                         } else if (focus == TrainingFocus.VO2 || block.schemeBlockTitle == "МПК 80/20") {
@@ -452,13 +462,13 @@ object PlanEngine {
                         if (focus == TrainingFocus.TAPER || focus == TrainingFocus.RACE) {
                             add(
                                 day, Sport.BIKE, "endurance", "Велосипед: аэробно",
-                                "Спокойная езда Z2, ровный каденс. Без длинных подъёмов.",
+                                "Разминка: 5 мин легко (Z1).\nОсновная часть: спокойная езда Z2, ровный каденс, без длинных подъёмов.\nЗаминка: 5 мин очень легко (Z1).",
                                 50, bikeHrTarget(profile, 1), 46.0, zoneIndex = 2,
                             )
                         } else {
                             add(
                                 day, Sport.BIKE, "long", "Длинная велотренировка",
-                                "Ровная езда Z2, 2–3 ч. Питание 60–80 г углеводов в час, если работа дольше 2 ч.",
+                                "Разминка: 10 мин легко (Z1–Z2).\nОсновная часть: ровная езда Z2, каденс 85–95. Питание 60–80 г углеводов в час, если работа дольше 2 ч; пить каждые 15–20 мин.\nЗаминка: 10 мин очень легко (Z1).",
                                 110, bikeHrTarget(profile, 1), 104.0, zoneIndex = 2,
                             )
                         }
@@ -467,13 +477,13 @@ object PlanEngine {
                         if (focus == TrainingFocus.TAPER || focus == TrainingFocus.RACE) {
                             add(
                                 day, Sport.BIKE, "endurance", "Велосипед: аэробно",
-                                "Спокойная езда Z2, ровный каденс. Пить каждые 15–20 мин.",
+                                "Разминка: 5 мин легко (Z1).\nОсновная часть: спокойная езда Z2, ровный каденс, пить каждые 15–20 мин.\nЗаминка: 5 мин очень легко (Z1).",
                                 45, bikeHrTarget(profile, 1), 38.0, zoneIndex = 2,
                             )
                         } else {
                             add(
                                 day, Sport.BIKE, "endurance", "Велосипед: аэробно",
-                                "Ровная езда Z2, каденс 85–95. Пить каждые 15–20 мин.",
+                                "Разминка: 10 мин легко (Z1–Z2).\nОсновная часть: ровная езда Z2, каденс 85–95; пить каждые 15–20 мин.\nЗаминка: 5 мин очень легко (Z1).",
                                 75, bikeHrTarget(profile, 1), 64.0, zoneIndex = 2,
                             )
                         }
@@ -482,10 +492,12 @@ object PlanEngine {
                         if (strengthWeekOk && focus != TrainingFocus.TAPER && focus != TrainingFocus.RACE) {
                             add(
                                 day, Sport.STRENGTH, "strength", "Силовая тренировка (тяжёлая)",
-                                "Тяжёлая силовая: 3–4 подхода по 5–6 повторов приседаний, румынской тяги, выпадов и жима " +
-                                    "с весом ~80–85 % 1ПМ (без отказа). Onus Athletics: ставить через несколько часов после " +
-                                    "качественной тренировки или в лёгкий день, не перед ключевой сессией — тогда усталость " +
-                                    "попадает на лёгкие дни. В разгрузку и на подводке силовая снимается.",
+                                "Разминка: 10 мин — суставная гимнастика, лёгкое кардио, 2–3 разминочных подхода.\n" +
+                                    "Основная часть: тяжёлая силовая — 3–4 подхода по 5–6 повторов приседаний, румынской тяги, " +
+                                    "выпадов и жима с весом ~80–85 % 1ПМ (без отказа). Отдых 2–3 мин между подходами.\n" +
+                                    "Заминка: 5 мин — спокойная ходьба, растяжка.\n" +
+                                    "Onus Athletics: ставить через несколько часов после качественной тренировки или в лёгкий день, " +
+                                    "не перед ключевой сессией — тогда усталость попадает на лёгкие дни. В разгрузку и на подводке силовая снимается.",
                                 40, "3–4×5–6 · 80–85 % 1ПМ", 32.0,
                             )
                         }
@@ -515,7 +527,9 @@ object PlanEngine {
                     SlotRole.HIGH -> when (focus) {
                         TrainingFocus.TAPER, TrainingFocus.RACE -> add(
                             day, Sport.RUN, "opener", "Открытие перед стартом",
-                            "20–30 мин легко + 3×1 мин в темпе старта, отдых 2 мин. Не загоняйте себя.",
+                            "Разминка: 15 мин легко (Z1–Z2).\n" +
+                                "Основная часть: 3×1 мин в темпе старта, отдых 2 мин трусцой/очень легко.\n" +
+                                "Заминка: 5 мин очень легко. Не загоняйте себя.",
                             30, runPaceTarget(profile, 1.15, 1.30), 28.0,
                             reps = 3, repSec = 60, restSec = 120, zoneIndex = 4,
                         )
@@ -523,10 +537,10 @@ object PlanEngine {
                     }
                     SlotRole.EASY -> when (focus) {
                         TrainingFocus.TAPER -> addEasyRun(
-                            day, 40, 40.0, desc = "Спокойный бег Z2, дыхание ровное. Заминка 5 мин.",
+                            day, 40, 40.0, desc = "Спокойный бег Z2, дыхание ровное, без ускорений.",
                         )
                         TrainingFocus.RACE -> addEasyRun(
-                            day, 35, 34.0, desc = "Спокойный бег Z2, дыхание ровное. Заминка 5 мин.",
+                            day, 35, 34.0, desc = "Спокойный бег Z2, дыхание ровное, без ускорений.",
                         )
                         else -> if (thresholdScheme) {
                             // Onus Athletics: одна короткая быстрая сессия в неделю (горки/ускорения) на лёгком дне.
@@ -574,15 +588,17 @@ object PlanEngine {
                         type = "race",
                         title = "Старт: ${race.name}",
                         description = buildString {
-                            append("Приоритет ${race.priority.key}. ")
+                            append("Разминка: 15 мин легко (Z1–Z2) + 3–4 коротких ускорения и 2–3 мин в целевом темпе.\n")
+                            append("Основная часть: старт, приоритет ${race.priority.key}. ")
                             if (race.distanceKm != null) append("Дистанция ${Fmt.one(race.distanceKm)} км. ")
                             append(
                                 if (race.priority == RacePriority.A) {
-                                    "Главный старт: разложите силы, первые 20% дистанции — спокойно."
+                                    "Главный старт: разложите силы, первые 20% дистанции — спокойно; питание и питьё по плану."
                                 } else {
                                     "Контрольный старт: отработайте питание и темп, без геройства."
                                 }
                             )
+                            append("\nЗаминка: 10 мин очень легко (Z1), затем восстановление и питание.")
                         },
                         durationMin = duration,
                         target = if (race.sport == Sport.RUN) {
@@ -604,7 +620,9 @@ object PlanEngine {
                             date = openerDay,
                             type = "opener",
                             title = "Открытие перед стартом",
-                            description = "20–30 мин легко + 3×1 мин в темпе старта. Ноги должны быть свежими.",
+                            description = "Разминка: 15 мин легко (Z1–Z2).\n" +
+                                "Основная часть: 3×1 мин в темпе старта, отдых 2 мин трусцой/очень легко.\n" +
+                                "Заминка: 5 мин очень легко. Ноги должны быть свежими.",
                             durationMin = 28,
                             target = if (race.sport == Sport.RUN) runPaceTarget(profile, 1.1, 1.25) else bikeHrTarget(profile, 1),
                             load = 18.0,
@@ -659,7 +677,9 @@ object PlanEngine {
                                 w.copy(
                                     type = "recovery",
                                     title = "Велосипед: восстановительно",
-                                    description = "Очень легко Z1, без подъёмов и ускорений. Разгрузочная неделя: нагрузка снижена.",
+                                    description = "Разминка: 5 мин очень легко (Z1).\n" +
+                                        "Основная часть: очень легко Z1, без подъёмов и ускорений. Разгрузочная неделя: нагрузка снижена.\n" +
+                                        "Заминка: 5 мин очень легко (Z1).",
                                     target = bikeHrTarget(profile, 0),
                                     reps = 0, repSec = 0, restSec = 0, zoneIndex = 1,
                                     phase = block.title,
@@ -668,7 +688,9 @@ object PlanEngine {
                                 w.copy(
                                     type = "recovery",
                                     title = "Восстановительный бег",
-                                    description = "Очень легко, Z1–Z2, без ускорений. Разгрузочная неделя: объём и нагрузка снижены.",
+                                    description = "Разминка: 5 мин очень легко.\n" +
+                                        "Основная часть: очень легко, Z1–Z2, без ускорений. Разгрузочная неделя: объём и нагрузка снижены.\n" +
+                                        "Заминка: 5 мин очень легко, растяжка.",
                                     target = runHrTarget(profile, 0),
                                     reps = 0, repSec = 0, restSec = 0, zoneIndex = 1,
                                     phase = block.title,

@@ -122,6 +122,29 @@ class PlanEngineTest {
         assertTrue(vo2.description.contains("5×3 мин"))
     }
 
+    @Test
+    fun descriptionsContainDetailedStructuredScheme() {
+        val p = Profile(
+            userId = 1, trainingDays = 5, longRunDay = 7, highIntensityDay = 2, strengthDay = 4,
+            periodization = "NORWEGIAN_SINGLES", loadWeeksBeforeUnload = 4,
+            thresholdPaceSec = 240, lthrRun = 170, hrMaxRun = 190,
+        )
+        val w0 = week(PlanEngine.generate(p, FatigueState(ctl = 60.0), emptyList(), today, weeks = 1), 0)
+        val threshold = w0.first { it.type == "threshold" }
+        assertTrue(threshold.description.contains("Разминка: 15 мин"))
+        assertTrue(threshold.description.contains("Основная часть: ${threshold.reps}×"))
+        assertTrue(threshold.description.contains("Отдых между отрезками: 2 мин — трусцой/очень легко"))
+        assertTrue(threshold.description.contains("Заминка: 10 мин"))
+        val easy = w0.first { it.type == "easy" }
+        assertTrue(easy.description.contains("Разминка: 5 мин"))
+        assertTrue(easy.description.contains("Основная часть:"))
+        assertTrue(easy.description.contains("Заминка: 5 мин"))
+        val long = w0.first { it.type == "long" }
+        assertTrue(long.description.contains("Разминка:"))
+        assertTrue(long.description.contains("Основная часть:"))
+        assertTrue(long.description.contains("Заминка:"))
+    }
+
     // ---------- разгрузочные недели ----------
 
     @Test

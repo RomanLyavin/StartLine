@@ -53,6 +53,7 @@ import com.startline.app.data.Fmt
 import com.startline.app.data.Race
 import com.startline.app.data.RacePriority
 import com.startline.app.data.Sport
+import com.startline.app.data.Workout
 import com.startline.app.domain.PlanMatcher
 import java.time.DayOfWeek
 import java.time.Instant
@@ -66,6 +67,7 @@ fun CalendarScreen(vm: AppViewModel) {
     var month by remember { mutableStateOf(YearMonth.now()) }
     var selected by remember { mutableStateOf(today) }
     var showAdd by remember { mutableStateOf(false) }
+    var detailWorkout by remember { mutableStateOf<Workout?>(null) }
 
     // Группируем один раз на изменение списков, а не 42 раза за перерисовку календаря.
     val racesByDate = remember(vm.races) { vm.races.groupBy { it.date } }
@@ -190,7 +192,12 @@ fun CalendarScreen(vm: AppViewModel) {
                         )
                     }
                     dayWorkouts.forEach {
-                        WorkoutRow(it, showDate = false, completed = completion.containsKey(it.id))
+                        WorkoutRow(
+                            it,
+                            showDate = false,
+                            completed = completion.containsKey(it.id),
+                            onClick = { detailWorkout = it },
+                        )
                     }
                 }
             }
@@ -295,7 +302,11 @@ fun CalendarScreen(vm: AppViewModel) {
                     Spacer(Modifier.height(10.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items.forEach {
-                            WorkoutRow(it, completed = completion.containsKey(it.id))
+                            WorkoutRow(
+                                it,
+                                completed = completion.containsKey(it.id),
+                                onClick = { detailWorkout = it },
+                            )
                         }
                     }
                 }
@@ -310,6 +321,16 @@ fun CalendarScreen(vm: AppViewModel) {
             color = TextSecondary,
         )
         Spacer(Modifier.height(24.dp))
+    }
+
+    val openedWorkout = detailWorkout
+    if (openedWorkout != null) {
+        WorkoutDetailDialog(
+            workout = openedWorkout,
+            profile = vm.profile,
+            completed = completion.containsKey(openedWorkout.id),
+            onDismiss = { detailWorkout = null },
+        )
     }
 
     if (showAdd) {

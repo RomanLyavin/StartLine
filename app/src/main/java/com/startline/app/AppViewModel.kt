@@ -14,6 +14,7 @@ import com.startline.app.ai.AiClient
 import com.startline.app.ai.AiModelPreset
 import com.startline.app.data.Activity
 import com.startline.app.data.ActivityStreams
+import com.startline.app.data.Fmt
 import com.startline.app.data.IntervalsClient
 import com.startline.app.data.Profile
 import com.startline.app.data.Race
@@ -31,6 +32,7 @@ import com.startline.app.domain.FatigueEngine
 import com.startline.app.domain.FatigueState
 import com.startline.app.domain.PeriodizationScheme
 import com.startline.app.domain.TaperEngine
+import com.startline.app.domain.ThresholdEstimate
 import com.startline.app.domain.TaperPlan
 import com.startline.app.sync.SyncWorker
 import com.startline.app.update.ApkVerifier
@@ -66,6 +68,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var fatigue by mutableStateOf(FatigueState())
         private set
     var model by mutableStateOf(AthleteModel())
+        private set
+    /** Текущие пороги бега по гонкам и пороговым интервалам (с основанием и датой). */
+    var thresholdEstimate by mutableStateOf(ThresholdEstimate())
         private set
     var analysis by mutableStateOf<Pair<Long, String>?>(null)
         private set
@@ -103,6 +108,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var loading by mutableStateOf(false)
         private set
     var syncing by mutableStateOf(false)
+        private set
+    /** Идёт загрузка произвольного периода из intervals.icu. */
+    var periodSyncing by mutableStateOf(false)
         private set
     var generating by mutableStateOf(false)
         private set
@@ -627,6 +635,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         workouts = emptyList()
         fatigue = FatigueState()
         model = AthleteModel()
+        thresholdEstimate = ThresholdEstimate()
         analysis = null
         planNote = ""
         onboardingReset()
@@ -770,7 +779,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun syncNow() {
         val u = user ?: return
-        if (syncing) return
+        if (syncing || periodSyncing) return
         val p = profile
         if (p == null || p.intervalsKey.isBlank()) {
             message = "Сначала укажите API-ключ intervals.icu в профиле"
@@ -789,6 +798,65 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 message = e.message ?: "Ошибка синхронизации"
             } finally {
                 syncing = false
+            }
+        }
+    }
+
+    /**
+     * Загружает произвольный период (активности + wellness) из intervals.icu,
+     * пересчитывает форму (CTL/ATL/TSB), пороги и пересобирает план.
+     */
+    fun syncPeriod(from: LocalDate, to: LocalDate) {
+        val u = user ?: return
+        if (syncing || periodSyncing) return
+        if (from.isAfter(to)) {
+            message = "Начало периода позже окончания"
+            return
+        }
+        val p = profile
+        if (p == null || p.intervalsKey.isBlank()) {
+            message = "Сначала укажите API-ключ intervals.icu в профиле"
+            return
+        }
+        periodSyncing = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val result = repo.syncPeriod(u.id, from, to)
+                repo.generatePlan(u.id)
+                loadAllInternal(u)
+                val form = repo.fatigue(u.id)
+                message = "Загружено ${Fmt.dateShort(from)}–${Fmt.dateShort(to)}: ${result.activityCount} тренировок, " +
+                    "${result.wellnessCount} дней wellness. Форма пересчитана: CTL ${Fmt.one(form.ctl)}, TSB ${Fmt.signed(form.tsb)}"
+            } catch (e: Exception) {
+                repo.logError("sync-period", e.message ?: "period sync error")
+                message = e.message ?: "Ошибка загрузки периода"
+            } finally {
+                periodSyncing = false
+            }
+        }
+    }
+
+    /** Применяет рассчитанные по тренировкам пороги к профилю и пересобирает план. */
+    fun applyThresholdEstimate() {
+        val u = user ?: return
+        val p = profile ?: return
+        val e = thresholdEstimate
+        if (!e.hasData) {
+            message = "Недостаточно данных для расчёта порогов"
+            return
+        }
+        val updated = p.copy(
+            thresholdPaceSec = e.paceSec ?: p.thresholdPaceSec,
+            lthrRun = e.lthrRun ?: p.lthrRun,
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repo.saveProfile(updated)
+                repo.generatePlan(u.id)
+                loadAllInternal(u)
+                message = "Пороги применены: темп ${Fmt.paceShort(updated.thresholdPaceSec)}, пульс ${updated.lthrRun ?: "—"}; план пересобран"
+            } catch (err: Exception) {
+                message = err.message ?: "Не удалось применить пороги"
             }
         }
     }
@@ -988,9 +1056,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 repo.setRaceOverride(u.id, activityId, isRace)
-                val acts = repo.activities(u.id, null, 400)
-                activities = acts
-                activitiesById = acts.associateBy { it.id }
+                loadAllInternal(u)
                 message = when (isRace) {
                     true -> "Активность отмечена как гонка"
                     false -> "Отметка «гонка» снята"
@@ -1120,6 +1186,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val today = LocalDate.now()
             val fat = FatigueEngine.compute(acts, w, today)
             val mod = AthleteModelBuilder.build(p, acts, fat, today)
+            val thresholds = repo.thresholdEstimate(u.id, today)
             val wks = repo.workouts(u.id)
             val a = repo.analysis(u.id)
             val connections = repo.watchConnections()
@@ -1135,6 +1202,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             workouts = wks
             fatigue = fat
             model = mod
+            thresholdEstimate = thresholds
             analysis = a
             lastSyncAt = repo.lastSyncAt()
             athleteName = repo.athleteName()

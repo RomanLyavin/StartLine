@@ -63,6 +63,48 @@ class IntervalsClientHttpTest {
     }
 
     @Test
+    fun fetchActivitiesMapsRpeAndExplicitRaceFlag() {
+        val body = """
+            [
+              {"id":"r1","type":"Run","name":"Утренний бег","start_date_local":"2026-12-20T08:00:00","moving_time":3600,"distance":10000,"average_heartrate":150,"icu_rpe":6,"race":true},
+              {"id":"r2","type":"Run","name":"Спокойный бег","start_date_local":"2026-12-21T08:00:00","moving_time":2400,"distance":6000,"sub_type":"RACE","icu_rpe":0},
+              {"id":"r3","type":"Run","name":"Обычная пробежка","start_date_local":"2026-12-22T08:00:00","moving_time":2400,"distance":6000,"icu_rpe":11,"race":false}
+            ]
+        """.trimIndent()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(body))
+        val client = IntervalsClient("key", "0", baseUrl(), http)
+        val list = client.fetchActivities(1L, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31), Profile(userId = 1))
+        assertEquals(3, list.size)
+        assertEquals(6, list[0].rpe)
+        assertTrue(list[0].isRace)
+        assertEquals(null, list[1].rpe)
+        assertTrue(list[1].isRace)
+        assertEquals(null, list[2].rpe)
+        assertTrue(!list[2].isRace)
+    }
+
+    @Test
+    fun fetchActivityIntervalsReadsWorkRepeats() {
+        val body = """
+            {"icu_intervals":[
+              {"type":"WORK","moving_time":600,"average_speed":2.8,"average_heartrate":150,"label":"warmup"},
+              {"type":"WORK","moving_time":360,"average_speed":4.0,"average_heartrate":168,"label":"1"},
+              {"type":"RECOVERY","moving_time":120,"average_speed":2.0,"average_heartrate":140},
+              {"type":"WORK","moving_time":360,"average_speed":4.0,"average_heartrate":170,"label":"2"},
+              {"type":"WORK","moving_time":600,"average_speed":2.8,"average_heartrate":148,"label":"cooldown"}
+            ]}
+        """.trimIndent()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(body))
+        val summary = IntervalsClient("key", "0", baseUrl(), http).fetchActivityIntervals("i1")
+        assertEquals(2, summary.reps)
+        assertEquals(360, summary.repSec)
+        assertEquals(250.0, summary.paceSec!!, 0.01) // 1000 / 4.0 м/с = 250 с/км
+        assertEquals(169, summary.avgHr)
+        val request = server.takeRequest()
+        assertTrue(request.path!!.endsWith("/api/v1/activity/i1/intervals"))
+    }
+
+    @Test
     fun unauthorizedKeyProducesClearMessage() {
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"bad key"}"""))
         val client = IntervalsClient("wrong", "0", baseUrl(), http)

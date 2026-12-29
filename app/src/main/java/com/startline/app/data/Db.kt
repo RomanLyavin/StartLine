@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.time.LocalDate
 
-class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 6) {
+class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 7) {
 
     init {
         // WAL: чтение не блокируется записью во время синхронизации и пересборки плана.
@@ -86,6 +86,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 6) 
                 atl REAL,
                 is_race INTEGER NOT NULL DEFAULT 0,
                 source TEXT NOT NULL DEFAULT 'intervals',
+                rpe INTEGER,
                 PRIMARY KEY(user_id, id)
             )
             """.trimIndent()
@@ -97,6 +98,20 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 6) 
                 user_id INTEGER NOT NULL,
                 activity_id TEXT NOT NULL,
                 is_race INTEGER NOT NULL,
+                PRIMARY KEY(user_id, activity_id)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE activity_intervals(
+                user_id INTEGER NOT NULL,
+                activity_id TEXT NOT NULL,
+                reps INTEGER NOT NULL,
+                rep_sec INTEGER NOT NULL,
+                pace_sec REAL,
+                avg_hr INTEGER,
+                label TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY(user_id, activity_id)
             )
             """.trimIndent()
@@ -266,6 +281,23 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 6) 
             db.execSQL("ALTER TABLE workouts ADD COLUMN rest_sec INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE workouts ADD COLUMN zone_index INTEGER NOT NULL DEFAULT 0")
         }
+        if (oldVersion < 7) {
+            db.execSQL("ALTER TABLE activities ADD COLUMN rpe INTEGER")
+            db.execSQL(
+                """
+                CREATE TABLE activity_intervals(
+                    user_id INTEGER NOT NULL,
+                    activity_id TEXT NOT NULL,
+                    reps INTEGER NOT NULL,
+                    rep_sec INTEGER NOT NULL,
+                    pace_sec REAL,
+                    avg_hr INTEGER,
+                    label TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY(user_id, activity_id)
+                )
+                """.trimIndent()
+            )
+        }
     }
 
     // ---------- users ----------
@@ -398,7 +430,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 6) 
     private val activityColumns = arrayOf(
         "id", "user_id", "sport", "name", "date", "start_local", "start_epoch",
         "distance_m", "moving_sec", "elapsed_sec", "load", "avg_hr", "max_hr", "avg_speed",
-        "elevation_m", "calories", "avg_power", "norm_power", "ctl", "atl", "is_race", "source",
+        "elevation_m", "calories", "avg_power", "norm_power", "ctl", "atl", "is_race", "source", "rpe",
     )
 
     fun upsertActivities(activities: List<Activity>) {
@@ -438,18 +470,20 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 6) 
         put("atl", a.atl)
         put("is_race", if (a.isRace) 1 else 0)
         put("source", a.source)
+        put("rpe", a.rpe)
     }
 
     fun activities(userId: Long, sport: Sport? = null, limit: Int = 400): List<Activity> {
         val where = if (sport == null) "user_id = ?" else "user_id = ? AND sport = ?"
         val args = if (sport == null) arrayOf(userId.toString()) else arrayOf(userId.toString(), sport.key)
         val overrides = raceOverrides(userId)
+        val intervals = activityIntervals(userId)
         val result = ArrayList<Activity>()
         readableDatabase.query(
             "activities", activityColumns, where, args, null, null, "date DESC, start_epoch DESC", limit.toString()
         ).use { c ->
             while (c.moveToNext()) {
-                readActivity(c, userId, overrides)?.let { result.add(it) }
+                readActivity(c, userId, overrides, intervals)?.let { result.add(it) }
             }
         }
         return result
@@ -457,16 +491,22 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 6) 
 
     /** Точечное чтение одной активности по составному ключу, без выгрузки списка. */
     fun activity(userId: Long, id: String): Activity? {
+        val intervals = activityIntervals(userId, id)
         readableDatabase.query(
             "activities", activityColumns, "id = ? AND user_id = ?", arrayOf(id, userId.toString()),
             null, null, null, "1"
         ).use { c ->
             if (!c.moveToFirst()) return null
-            return readActivity(c, userId, raceOverrides(userId))
+            return readActivity(c, userId, raceOverrides(userId), intervals)
         }
     }
 
-    private fun readActivity(c: android.database.Cursor, userId: Long, overrides: Map<String, Boolean>): Activity? {
+    private fun readActivity(
+        c: android.database.Cursor,
+        userId: Long,
+        overrides: Map<String, Boolean>,
+        intervals: Map<String, ActivityIntervals>,
+    ): Activity? {
         val id = c.getString(0) ?: return null
         val sportValue = Sport.fromKey(c.getString(2)) ?: return null
         return Activity(
@@ -492,8 +532,59 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 6) 
             atl = if (c.isNull(19)) null else c.getDouble(19),
             isRace = overrides[id] ?: (c.getInt(20) == 1),
             source = c.getString(21) ?: "intervals",
+            rpe = if (c.isNull(22)) null else c.getInt(22),
+            intervals = intervals[id],
         )
     }
+
+    /** Сводки рабочих отрезков по активностям пользователя (ключ — id активности). */
+    fun activityIntervals(userId: Long, activityId: String? = null): Map<String, ActivityIntervals> {
+        val map = HashMap<String, ActivityIntervals>()
+        val where = if (activityId == null) "user_id = ?" else "user_id = ? AND activity_id = ?"
+        val args = if (activityId == null) arrayOf(userId.toString()) else arrayOf(userId.toString(), activityId)
+        readableDatabase.query(
+            "activity_intervals", arrayOf("activity_id", "reps", "rep_sec", "pace_sec", "avg_hr", "label"),
+            where, args, null, null, null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0) ?: continue
+                map[id] = ActivityIntervals(
+                    reps = c.getInt(1),
+                    repSec = c.getInt(2),
+                    paceSec = if (c.isNull(3)) null else c.getDouble(3),
+                    avgHr = if (c.isNull(4)) null else c.getInt(4),
+                    label = c.getString(5) ?: "",
+                )
+            }
+        }
+        return map
+    }
+
+    fun saveActivityIntervals(userId: Long, items: Map<String, ActivityIntervals>) {
+        if (items.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for ((activityId, value) in items) {
+                val values = ContentValues().apply {
+                    put("user_id", userId)
+                    put("activity_id", activityId)
+                    put("reps", value.reps)
+                    put("rep_sec", value.repSec)
+                    put("pace_sec", value.paceSec)
+                    put("avg_hr", value.avgHr)
+                    put("label", value.label)
+                }
+                db.insertWithOnConflict("activity_intervals", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Для тестов и миграций: версия схемы БД. */
+    fun schemaVersion(): Int = readableDatabase.version
 
     private fun raceOverrides(userId: Long): Map<String, Boolean> {
         val map = HashMap<String, Boolean>()

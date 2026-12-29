@@ -76,6 +76,69 @@ fun ModelScreen(vm: AppViewModel, onOpenProfile: () -> Unit) {
 
         Spacer(Modifier.height(12.dp))
 
+        val estimate = vm.thresholdEstimate
+        CardBox {
+            SectionLabel("Текущие пороги по тренировкам")
+            Spacer(Modifier.height(6.dp))
+            if (!estimate.hasData) {
+                Text(
+                    "Пока нет гонок или пороговых интервалов для расчёта. Отметьте гонку в карточке " +
+                        "тренировки или загрузите период с интервальными тренировками и RPE.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+            } else {
+                if (estimate.paceSummary != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Темп ПАНО",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Pill("≈ ${Fmt.paceShort(estimate.paceSec)} /км", Lime, solid = true)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(estimate.paceSummary, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                }
+                if (estimate.hrSummary != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Пульс ПАНО",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Pill("≈ ${estimate.lthrRun} уд/мин", Orange, solid = true)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(estimate.hrSummary, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Учтено: гонок ${estimate.raceCount}, пороговых интервальных тренировок ${estimate.intervalCount}. " +
+                        "Свежие результаты весят больше; гонки пересчитываются к порогу по дистанции, " +
+                        "интервалы — по отрезкам, RPE и пометке «до ПАНО».",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.height(10.dp))
+                PrimaryButton(
+                    "Применить пороги к профилю и плану",
+                    onClick = { vm.applyThresholdEstimate() },
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Сейчас в профиле: темп ${Fmt.paceShort(profile.thresholdPaceSec)} /км · пульс ${profile.lthrRun ?: "—"} уд/мин",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             StatTile(Fmt.one(model.weeklyHours), "часов в неделю", Modifier.weight(1f), Lime)
             StatTile(Fmt.one(model.weeklySessions), "тренировок/нед", Modifier.weight(1f))

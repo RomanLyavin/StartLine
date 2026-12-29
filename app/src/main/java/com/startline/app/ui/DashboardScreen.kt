@@ -23,7 +23,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.startline.app.AppViewModel
 import com.startline.app.data.Fmt
 import com.startline.app.data.Sport
+import com.startline.app.data.Workout
 import com.startline.app.domain.PlanMatcher
 import com.startline.app.domain.RiskLevel
 import java.time.DayOfWeek
@@ -70,6 +74,7 @@ fun DashboardScreen(
         vm.activities.filter { !it.date.isBefore(today.minusDays(6)) }
     }
     val completion = remember(vm.workouts, vm.activities) { PlanMatcher.match(vm.workouts, vm.activities) }
+    var detailWorkout by remember { mutableStateOf<Workout?>(null) }
     val riskColor = when (fatigue.risk) {
         RiskLevel.LOW -> Lime
         RiskLevel.MEDIUM -> Orange
@@ -85,7 +90,7 @@ fun DashboardScreen(
         ScreenHeader(
             title = "Обзор",
             subtitle = "${Fmt.weekday(today)}, ${Fmt.date(today)}",
-            actions = { RefreshAction(vm.syncing, onClick = { vm.syncNow() }) },
+            actions = { RefreshAction(vm.syncing || vm.periodSyncing, onClick = { vm.syncNow() }) },
         )
 
         Text(
@@ -240,7 +245,11 @@ fun DashboardScreen(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     weekWorkouts.take(4).forEach {
-                        WorkoutRow(it, completed = completion.containsKey(it.id))
+                        WorkoutRow(
+                            it,
+                            completed = completion.containsKey(it.id),
+                            onClick = { detailWorkout = it },
+                        )
                     }
                 }
                 if (weekWorkouts.size > 4) {
@@ -365,6 +374,16 @@ fun DashboardScreen(
         }
 
         Spacer(Modifier.height(24.dp))
+    }
+
+    val openedWorkout = detailWorkout
+    if (openedWorkout != null) {
+        WorkoutDetailDialog(
+            workout = openedWorkout,
+            profile = vm.profile,
+            completed = completion.containsKey(openedWorkout.id),
+            onDismiss = { detailWorkout = null },
+        )
     }
 }
 

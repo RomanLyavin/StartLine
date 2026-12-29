@@ -13,13 +13,19 @@ import com.startline.app.domain.AthleteModelBuilder
 import com.startline.app.domain.ExecutionAnalyzer
 import com.startline.app.domain.ExecutionFeedback
 import com.startline.app.domain.FatigueEngine
+import com.startline.app.domain.IntervalSessions
 import com.startline.app.domain.PlanEngine
+import com.startline.app.domain.ThresholdEstimate
+import com.startline.app.domain.ThresholdEstimator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.SecureRandom
 import java.time.Instant
@@ -292,6 +298,7 @@ class Repository(context: Context) {
 
             db.upsertActivities(activities)
             db.upsertWellness(wellness, userId)
+            fetchAndStoreIntervals(client, userId, today)
             val watchCount = syncWatchActivities(userId, profile, today)
 
             val updated = profile.copy(
@@ -309,6 +316,80 @@ class Repository(context: Context) {
             SyncResult(activities.size, wellness.size, athlete.name, watchCount)
         }
     }
+
+    /**
+     * Загрузка произвольного периода из intervals.icu: активности и wellness за from..to,
+     * затем пересчёт формы (CTL/ATL/TSB) и порогов выполняется на стороне ViewModel по обновлённой БД.
+     */
+    suspend fun syncPeriod(userId: Long, from: LocalDate, to: LocalDate): SyncResult = syncMutex.withLock {
+        require(!from.isAfter(to)) { "Начало периода позже окончания" }
+        val profile = profile(userId)
+        if (profile.intervalsKey.isBlank()) {
+            throw IllegalStateException("Укажите API-ключ intervals.icu в профиле")
+        }
+        val client = IntervalsClient(profile.intervalsKey, profile.intervalsId.ifBlank { "0" })
+        coroutineScope {
+            val athleteTask = async(Dispatchers.IO) { client.fetchAthlete() }
+            val activitiesTask = async(Dispatchers.IO) { client.fetchActivities(userId, from, to, profile) }
+            val wellnessTask = async(Dispatchers.IO) { client.fetchWellness(userId, from, to) }
+            val athlete = athleteTask.await()
+            val activities = activitiesTask.await()
+            val wellness = wellnessTask.await()
+
+            db.upsertActivities(activities)
+            db.upsertWellness(wellness, userId)
+            fetchAndStoreIntervals(client, userId, LocalDate.now())
+
+            val updated = profile.copy(
+                name = profile.name.ifBlank { athlete.name },
+                weightKg = profile.weightKg ?: athlete.weightKg,
+                hrRest = profile.hrRest ?: athlete.restingHr,
+            )
+            if (updated != profile) saveProfile(updated)
+
+            prefs.edit()
+                .putLong("last_sync", System.currentTimeMillis())
+                .putString("athlete_name", athlete.name)
+                .apply()
+            SyncResult(activities.size, wellness.size, athlete.name)
+        }
+    }
+
+    /**
+     * Догружает отрезки для недавних качественных беговых тренировок, у которых сводки ещё нет.
+     * Не больше 12 активностей за синхронизацию, с ограничением параллельности запросов.
+     */
+    private suspend fun fetchAndStoreIntervals(client: IntervalsClient, userId: Long, today: LocalDate) =
+        withContext(Dispatchers.IO) {
+            val existing = db.activityIntervals(userId).keys
+            val candidates = db.activities(userId, Sport.RUN, 400)
+                .asSequence()
+                .filter {
+                    IntervalSessions.shouldFetchIntervals(it) &&
+                        it.id !in existing &&
+                        !it.date.isBefore(today.minusDays(180))
+                }
+                .sortedWith(
+                    compareByDescending<Activity> { IntervalSessions.hasSessionMarker(it) }
+                        .thenByDescending { it.date }
+                )
+                .take(12)
+                .toList()
+            if (candidates.isEmpty()) return@withContext
+            val results = coroutineScope {
+                val gate = Semaphore(3)
+                candidates.map { activity ->
+                    async(Dispatchers.IO) {
+                        gate.withPermit {
+                            runCatching { activity.id to client.fetchActivityIntervals(activity.id) }.getOrNull()
+                        }
+                    }
+                }.awaitAll()
+            }
+            val ready = HashMap<String, ActivityIntervals>()
+            for (item in results) if (item != null) ready[item.first] = item.second
+            db.saveActivityIntervals(userId, ready)
+        }
 
     /** При повторной синхронизации грузим только перекрывающееся окно, а не весь год заново. */
     internal fun syncRanges(lastSyncAt: Long, today: LocalDate): Pair<LocalDate, LocalDate> {
@@ -434,6 +515,10 @@ class Repository(context: Context) {
             fatigue(userId, today),
             today,
         )
+
+    /** Текущие пороги бега по гонкам и пороговым интервалам (с основанием и датой). */
+    fun thresholdEstimate(userId: Long, today: LocalDate = LocalDate.now()): ThresholdEstimate =
+        ThresholdEstimator.estimate(activities(userId, null, 400), today)
 
     @Synchronized
     fun generatePlan(userId: Long): List<Workout> {

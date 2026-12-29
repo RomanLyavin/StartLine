@@ -3,6 +3,8 @@ package com.startline.app.ui
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,10 +27,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -48,11 +57,15 @@ import com.startline.app.data.Fmt
 import com.startline.app.data.Sport
 import com.startline.app.domain.AthleteModelBuilder
 import com.startline.app.domain.HrZones
+import com.startline.app.domain.WorkoutDetails
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
 
 @Composable
 fun ActivitiesScreen(vm: AppViewModel, onOpenActivity: (String) -> Unit) {
     var filter by remember { mutableStateOf<Sport?>(null) }
+    var showPeriod by remember { mutableStateOf(false) }
     val today = LocalDate.now()
     val filtered = remember(filter, vm.activities) {
         if (filter == null) vm.activities else vm.activities.filter { it.sport == filter }
@@ -71,7 +84,7 @@ fun ActivitiesScreen(vm: AppViewModel, onOpenActivity: (String) -> Unit) {
             ScreenHeader(
                 title = "Тренировки",
                 subtitle = "Загружено ${vm.activities.size} активностей",
-                actions = { RefreshAction(vm.syncing, onClick = { vm.syncNow() }) },
+                actions = { RefreshAction(vm.syncing || vm.periodSyncing, onClick = { vm.syncNow() }) },
             )
         }
         item {
@@ -113,6 +126,30 @@ fun ActivitiesScreen(vm: AppViewModel, onOpenActivity: (String) -> Unit) {
                 }
             }
         }
+        item {
+            CardBox {
+                SectionLabel("Произвольный период")
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Загрузить тренировки из intervals.icu",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Активности и wellness за выбранные даты; форма (CTL/ATL/TSB), пороги и план пересчитаются.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.height(10.dp))
+                PrimaryButton(
+                    "Загрузить период",
+                    onClick = { showPeriod = true },
+                    loading = vm.periodSyncing,
+                    enabled = !vm.syncing,
+                )
+            }
+        }
         if (filtered.isEmpty()) {
             item { EmptyCard("Нет тренировок. Проверьте ключ intervals.icu и синхронизацию.") }
         }
@@ -120,6 +157,17 @@ fun ActivitiesScreen(vm: AppViewModel, onOpenActivity: (String) -> Unit) {
             ActivityCard(activity) { onOpenActivity(activity.id) }
         }
         item { Spacer(Modifier.height(12.dp)) }
+    }
+
+    if (showPeriod) {
+        PeriodLoadDialog(
+            syncing = vm.periodSyncing,
+            onDismiss = { if (!vm.periodSyncing) showPeriod = false },
+            onLoad = { from, to ->
+                vm.syncPeriod(from, to)
+                showPeriod = false
+            },
+        )
     }
 }
 
@@ -155,9 +203,13 @@ private fun ActivityCard(activity: Activity, onClick: () -> Unit) {
                     color = TextSecondary,
                 )
             }
+            if (activity.rpe != null) {
+                Pill("RPE ${activity.rpe}", Cyan)
+                Spacer(Modifier.width(4.dp))
+            }
             Pill("${Fmt.load(activity.load)}", if (activity.sport == Sport.RUN) Lime else Cyan)
             if (activity.isRace) {
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(4.dp))
                 Pill("ГОНКА", Orange, solid = true)
             }
         }
@@ -269,7 +321,36 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
                     Modifier.weight(1f),
                 )
             }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatTile(
+                    activity.rpe?.let { "$it/10" } ?: "—",
+                    "RPE 1–10",
+                    Modifier.weight(1f),
+                    Cyan,
+                )
+                StatTile(
+                    if (activity.isRace) "гонка" else "тренировка",
+                    "отметка",
+                    Modifier.weight(1f),
+                    if (activity.isRace) Orange else TextPrimary,
+                )
+                StatTile(
+                    activity.intervals?.takeIf { it.reps > 0 }?.let {
+                        "${it.reps}×${WorkoutDetails.durationLabel(it.repSec)}"
+                    } ?: "—",
+                    "интервалы",
+                    Modifier.weight(1f),
+                )
+            }
         }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "RPE и признак «гонка» загружаются из intervals.icu; гонки, пороговые интервалы и RPE " +
+                "используются в расчёте текущих порогов ПАНО во вкладке «Модель».",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+        )
 
         Spacer(Modifier.height(12.dp))
 
@@ -345,5 +426,124 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
         }
 
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PeriodLoadDialog(
+    syncing: Boolean,
+    onDismiss: () -> Unit,
+    onLoad: (LocalDate, LocalDate) -> Unit,
+) {
+    val today = remember { LocalDate.now() }
+    var from by remember { mutableStateOf(today.minusDays(29)) }
+    var to by remember { mutableStateOf(today) }
+    var pickFrom by remember { mutableStateOf(false) }
+    var pickTo by remember { mutableStateOf(false) }
+    val invalid = from.isAfter(to)
+
+    AlertDialog(
+        onDismissRequest = { if (!syncing) onDismiss() },
+        containerColor = SurfaceDark,
+        title = { Text("Загрузка периода", style = MaterialTheme.typography.titleLarge, color = TextPrimary) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    "Выберите начало и окончание периода. Из intervals.icu будут загружены активности и wellness, " +
+                        "после чего форма (CTL/ATL/TSB), пороги и план пересчитаются.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SelectChip("30 дней", false, { from = today.minusDays(29); to = today })
+                    SelectChip("3 мес.", false, { from = today.minusMonths(3); to = today })
+                    SelectChip("6 мес.", false, { from = today.minusMonths(6); to = today })
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SelectChip("Год", false, { from = today.minusYears(1); to = today })
+                    SelectChip("С начала года", false, { from = today.withDayOfYear(1); to = today })
+                }
+                Spacer(Modifier.height(12.dp))
+                PeriodDateButton("Начало периода", from, onClick = { pickFrom = true })
+                Spacer(Modifier.height(8.dp))
+                PeriodDateButton("Окончание периода", to, onClick = { pickTo = true })
+                if (invalid) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Начало периода позже окончания",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Red,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onLoad(from, to) },
+                enabled = !invalid && !syncing,
+            ) {
+                Text("Загрузить", color = if (!invalid && !syncing) Lime else TextSecondary)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !syncing) {
+                Text("Отмена", color = TextSecondary)
+            }
+        },
+    )
+
+    if (pickFrom || pickTo) {
+        val initial = if (pickFrom) from else to
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        )
+        DatePickerDialog(
+            onDismissRequest = { pickFrom = false; pickTo = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    val millis = state.selectedDateMillis
+                    if (millis != null) {
+                        val picked = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+                        if (pickFrom) from = picked else to = picked
+                    }
+                    pickFrom = false
+                    pickTo = false
+                }) { Text("OK", color = Lime) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pickFrom = false; pickTo = false }) {
+                    Text("Отмена", color = TextSecondary)
+                }
+            },
+        ) {
+            DatePicker(state = state)
+        }
+    }
+}
+
+@Composable
+private fun PeriodDateButton(label: String, date: LocalDate, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Surface2)
+            .border(1.dp, Border, RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            Text(Fmt.dateFull(date), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+        }
+        Text("изменить", style = MaterialTheme.typography.labelSmall, color = Lime)
     }
 }

@@ -55,51 +55,67 @@ class IntervalsClient(
         val array = JSONArray(get(url))
         val result = ArrayList<Activity>(array.length())
         for (i in 0 until array.length()) {
-            val o = array.optJSONObject(i)
-            if (o == null) continue
-            val sport = Sport.fromIcu(o.optString("type"))
-            if (sport == null) continue
-            val rawId = o.optString("id")
-            if (rawId.isBlank()) continue
-            val startLocal = o.optString("start_date_local")
-            if (startLocal.length < 10) continue
-            val date = runCatching { LocalDate.parse(startLocal.substring(0, 10)) }.getOrNull()
-            if (date == null) continue
-            val moving = o.intOrNull("moving_time") ?: 0
-            val avgHr = o.intOrNull("average_heartrate")
-            val lthr = if (sport == Sport.RUN) profile.lthrRun else profile.lthrBike
-            val load = o.doubleOrNull("icu_training_load") ?: fallbackLoad(moving, avgHr, lthr)
-            val startEpoch = o.optString("start_date").let {
-                runCatching { Instant.parse(it).epochSecond }.getOrDefault(0L)
-            }
-            result.add(
-                Activity(
-                    id = rawId,
-                    userId = userId,
-                    sport = sport,
-                    name = o.optString("name").ifBlank { "Тренировка" },
-                    date = date,
-                    startLocal = startLocal,
-                    startEpoch = startEpoch,
-                    distanceM = o.doubleOrNull("distance") ?: o.doubleOrNull("icu_distance") ?: 0.0,
-                    movingSec = moving,
-                    elapsedSec = o.intOrNull("elapsed_time") ?: moving,
-                    load = load,
-                    avgHr = avgHr,
-                    maxHr = o.intOrNull("max_heartrate"),
-                    avgSpeed = o.doubleOrNull("average_speed"),
-                    elevationM = o.doubleOrNull("total_elevation_gain"),
-                    calories = o.intOrNull("calories"),
-                    avgPower = o.intOrNull("average_watts") ?: o.intOrNull("icu_average_watts"),
-                    normPower = o.intOrNull("weighted_average_watts") ?: o.intOrNull("icu_weighted_avg_watts"),
-                    ctl = o.doubleOrNull("icu_ctl"),
-                    atl = o.doubleOrNull("icu_atl"),
-                    isRace = RaceFlags.isRace(o.optString("type"), o.optString("name")),
-                    source = "intervals",
-                )
-            )
+            val o = array.optJSONObject(i) ?: continue
+            parseActivity(o, userId, profile, fallbackLoad = true)?.let { result.add(it) }
         }
         return result
+    }
+
+    /**
+     * Разбирает объект Activity из intervals.icu. RPE берётся из `icu_rpe` (1–10),
+     * признак гонки — из явного `race`/`sub_type=RACE`, а при их отсутствии — из названия/типа.
+     */
+    private fun parseActivity(
+        o: JSONObject,
+        userId: Long,
+        profile: Profile?,
+        fallbackLoad: Boolean,
+    ): Activity? {
+        val sport = Sport.fromIcu(o.optString("type")) ?: return null
+        val rawId = o.optString("id")
+        if (rawId.isBlank()) return null
+        val startLocal = o.optString("start_date_local")
+        if (startLocal.length < 10) return null
+        val date = runCatching { LocalDate.parse(startLocal.substring(0, 10)) }.getOrNull() ?: return null
+        val moving = o.intOrNull("moving_time") ?: 0
+        val avgHr = o.intOrNull("average_heartrate")
+        val lthr = when (sport) {
+            Sport.RUN -> profile?.lthrRun
+            Sport.BIKE -> profile?.lthrBike
+            Sport.STRENGTH -> null
+        }
+        val load = o.doubleOrNull("icu_training_load")
+            ?: if (fallbackLoad) fallbackLoad(moving, avgHr, lthr) else 0.0
+        val startEpoch = o.optString("start_date").let {
+            runCatching { Instant.parse(it).epochSecond }.getOrDefault(0L)
+        }
+        val explicitRace = o.optBoolean("race", false) ||
+            o.optString("sub_type").equals("RACE", ignoreCase = true)
+        return Activity(
+            id = rawId,
+            userId = userId,
+            sport = sport,
+            name = o.optString("name").ifBlank { "Тренировка" },
+            date = date,
+            startLocal = startLocal,
+            startEpoch = startEpoch,
+            distanceM = o.doubleOrNull("distance") ?: o.doubleOrNull("icu_distance") ?: 0.0,
+            movingSec = moving,
+            elapsedSec = o.intOrNull("elapsed_time") ?: moving,
+            load = load,
+            avgHr = avgHr,
+            maxHr = o.intOrNull("max_heartrate"),
+            avgSpeed = o.doubleOrNull("average_speed"),
+            elevationM = o.doubleOrNull("total_elevation_gain"),
+            calories = o.intOrNull("calories"),
+            avgPower = o.intOrNull("average_watts") ?: o.intOrNull("icu_average_watts"),
+            normPower = o.intOrNull("weighted_average_watts") ?: o.intOrNull("icu_weighted_avg_watts"),
+            ctl = o.doubleOrNull("icu_ctl"),
+            atl = o.doubleOrNull("icu_atl"),
+            isRace = RaceFlags.isRace(o.optString("type"), o.optString("name"), explicitFlag = explicitRace),
+            source = "intervals",
+            rpe = o.intOrNull("icu_rpe")?.takeIf { it in 1..10 },
+        )
     }
 
     private fun fallbackLoad(movingSec: Int, avgHr: Int?, lthr: Int?): Double {
@@ -161,34 +177,28 @@ class IntervalsClient(
 
     fun fetchActivity(userId: Long, activityId: String): Activity? =
         fetchActivityRaw(activityId)?.let { o ->
-            val sport = Sport.fromIcu(o.optString("type")) ?: return null
-            val startLocal = o.optString("start_date_local")
-            if (startLocal.length < 10) return null
-            Activity(
-                id = activityId,
-                userId = userId,
-                sport = sport,
-                name = o.optString("name").ifBlank { "Тренировка" },
-                date = LocalDate.parse(startLocal.substring(0, 10)),
-                startLocal = startLocal,
-                startEpoch = runCatching { Instant.parse(o.optString("start_date")).epochSecond }.getOrDefault(0L),
-                distanceM = o.doubleOrNull("distance") ?: 0.0,
-                movingSec = o.intOrNull("moving_time") ?: 0,
-                elapsedSec = o.intOrNull("elapsed_time") ?: 0,
-                load = o.doubleOrNull("icu_training_load") ?: 0.0,
-                avgHr = o.intOrNull("average_heartrate"),
-                maxHr = o.intOrNull("max_heartrate"),
-                avgSpeed = o.doubleOrNull("average_speed"),
-                elevationM = o.doubleOrNull("total_elevation_gain"),
-                calories = o.intOrNull("calories"),
-                avgPower = o.intOrNull("average_watts"),
-                normPower = o.intOrNull("weighted_average_watts"),
-                ctl = o.doubleOrNull("icu_ctl"),
-                atl = o.doubleOrNull("icu_atl"),
-                isRace = RaceFlags.isRace(o.optString("type"), o.optString("name")),
-                source = "intervals",
+            parseActivity(o, userId, profile = null, fallbackLoad = false)?.copy(id = activityId)
+        }
+
+    /** Загружает отрезки активности и сворачивает рабочие повторы в сводку для оценки порогов. */
+    fun fetchActivityIntervals(activityId: String): ActivityIntervals {
+        val json = JSONObject(get("/api/v1/activity/${enc(activityId)}/intervals"))
+        val array = json.optJSONArray("icu_intervals") ?: JSONArray()
+        val raw = ArrayList<IntervalSummarizer.RawInterval>(array.length())
+        for (i in 0 until array.length()) {
+            val o = array.optJSONObject(i) ?: continue
+            raw.add(
+                IntervalSummarizer.RawInterval(
+                    type = o.optString("type"),
+                    movingSec = o.intOrNull("moving_time") ?: 0,
+                    avgSpeed = o.doubleOrNull("average_speed"),
+                    avgHr = o.intOrNull("average_heartrate"),
+                    label = o.optString("label"),
+                )
             )
         }
+        return IntervalSummarizer.summarize(raw)
+    }
 
     private fun fetchActivityRaw(activityId: String): JSONObject? = runCatching {
         JSONObject(get("/api/v1/activity/${enc(activityId)}"))

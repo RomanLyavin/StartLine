@@ -13,19 +13,24 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsBike
 import androidx.compose.material.icons.automirrored.filled.DirectionsRun
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,9 +61,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.startline.app.data.Fmt
+import com.startline.app.data.Profile
 import com.startline.app.data.Sport
 import com.startline.app.data.Workout
 import com.startline.app.domain.DailyPoint
+import com.startline.app.domain.WorkoutDetails
 import kotlin.math.max
 import kotlin.math.min
 
@@ -519,12 +526,14 @@ fun WorkoutRow(
     modifier: Modifier = Modifier,
     showDate: Boolean = true,
     completed: Boolean = false,
+    onClick: (() -> Unit)? = null,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(Surface2)
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -582,7 +591,133 @@ fun WorkoutRow(
             style = MaterialTheme.typography.labelMedium,
             color = if (workout.type == "race") Orange else TextSecondary,
         )
+        if (onClick != null) {
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                Icons.Filled.ChevronRight,
+                contentDescription = "Подробная схема тренировки",
+                tint = TextSecondary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
+}
+
+/** Диалог с подробной схемой плановой тренировки (открывается по нажатию на строку). */
+@Composable
+fun WorkoutDetailDialog(
+    workout: Workout,
+    profile: Profile?,
+    completed: Boolean = false,
+    onDismiss: () -> Unit,
+) {
+    val scheme = WorkoutDetails.build(workout, profile)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceDark,
+        title = {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SportIcon(workout.sport, 20)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        workout.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Pill(workout.phase, Cyan)
+                    if (completed) Pill("выполнено", Lime)
+                    if (workout.type == "race") Pill("СТАРТ", Orange, solid = true)
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    "${Fmt.dateFull(workout.date)} · ${Fmt.weekdayName(workout.date.dayOfWeek.value)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatTile("${workout.durationMin} мин", "длительность", Modifier.weight(1f), Lime)
+                    StatTile(Fmt.load(workout.load), "нагрузка", Modifier.weight(1f), Orange)
+                    StatTile(scheme.zoneText ?: "—", "зона", Modifier.weight(1f), Cyan)
+                }
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Lime.copy(alpha = 0.10f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("Цель", style = MaterialTheme.typography.labelSmall, color = Lime, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(2.dp))
+                        Text(workout.target, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                SectionLabel("Схема тренировки")
+                Spacer(Modifier.height(6.dp))
+                scheme.blocks.forEach { block ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Surface2,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    block.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Lime,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    block.duration,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Cyan,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(block.detail, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+                if (scheme.intervalText != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Повторы: ${scheme.intervalText}" +
+                            (scheme.restText?.let { " · отдых $it (трусцой/очень легко)" } ?: ""),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                SectionLabel("Подробные указания")
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    workout.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Закрыть", color = Lime) }
+        },
+    )
 }
 
 @Composable

@@ -128,6 +128,24 @@ data class Activity(
     val isRace: Boolean = false,
     /** Откуда попала тренировка: intervals.icu или подключённые часы. */
     val source: String = "intervals",
+    /** Показатель воспринимаемой нагрузки (RPE) 1–10 из intervals.icu (icu_rpe); null — не задан. */
+    val rpe: Int? = null,
+    /** Сводка рабочих отрезков интервальной тренировки (из intervals.icu); null — не загружена. */
+    val intervals: ActivityIntervals? = null,
+)
+
+/**
+ * Сводка рабочих отрезков интервальной тренировки из intervals.icu.
+ * Нужна для оценки текущих порогов по качественным сессиям, а не только по гонкам.
+ */
+data class ActivityIntervals(
+    val reps: Int,
+    val repSec: Int,
+    /** Средний темп рабочих отрезков, сек/км (для бега). */
+    val paceSec: Double?,
+    /** Средний пульс рабочих отрезков, уд/мин. */
+    val avgHr: Int?,
+    val label: String = "",
 )
 
 data class WellnessDay(
