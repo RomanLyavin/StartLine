@@ -60,6 +60,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.startline.app.data.Activity
 import com.startline.app.data.Fmt
 import com.startline.app.data.Profile
 import com.startline.app.data.Sport
@@ -718,6 +719,70 @@ fun WorkoutDetailDialog(
             TextButton(onClick = onDismiss) { Text("Закрыть", color = Lime) }
         },
     )
+}
+
+/** Компактная строка загруженной (фактической) тренировки — для календаря и списков по датам. */
+@Composable
+fun ActivityListRow(
+    activity: Activity,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Surface2)
+            .clickable { onClick() }
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(sportColor(activity.sport).copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            SportIcon(activity.sport, 18)
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                activity.name,
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                buildString {
+                    append(Fmt.distance(activity.distanceM))
+                    append(" · ")
+                    append(Fmt.duration(activity.movingSec))
+                    if (activity.startLocal.length >= 16) append(" · ${activity.startLocal.substring(11, 16)}")
+                    if (activity.isTrainer) append(" · тренажёр")
+                    if (activity.rpe != null) append(" · RPE ${activity.rpe}")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        when {
+            activity.isRace -> Pill("ГОНКА", Orange, solid = true)
+            activity.isTrainer -> Pill("тренажёр", Cyan)
+            activity.includeInCalc -> Pill("в расчёте", Lime)
+        }
+        Spacer(Modifier.width(2.dp))
+        Icon(
+            Icons.Filled.ChevronRight,
+            contentDescription = "Открыть тренировку",
+            tint = TextSecondary,
+            modifier = Modifier.size(18.dp),
+        )
+    }
 }
 
 @Composable

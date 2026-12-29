@@ -226,7 +226,7 @@ private fun MainShell(vm: AppViewModel) {
                     vm = vm,
                     onOpenActivity = { detailId = it },
                 )
-                tab == 2 -> CalendarScreen(vm)
+                tab == 2 -> CalendarScreen(vm, onOpenActivity = { detailId = it })
                 tab == 3 -> ModelScreen(vm, onOpenProfile = { tab = 4 })
                 else -> ProfileScreen(
                     vm = vm,

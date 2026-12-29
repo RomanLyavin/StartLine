@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.time.LocalDate
 
-class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 9) {
+class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 10) {
 
     init {
         // WAL: чтение не блокируется записью во время синхронизации и пересборки плана.
@@ -87,6 +87,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 9) 
                 is_race INTEGER NOT NULL DEFAULT 0,
                 source TEXT NOT NULL DEFAULT 'intervals',
                 rpe INTEGER,
+                is_trainer INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(user_id, id)
             )
             """.trimIndent()
@@ -102,6 +103,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 9) 
             )
             """.trimIndent()
         )
+        db.execSQL("CREATE TABLE app_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execSQL(
             """
             CREATE TABLE activity_intervals(
@@ -335,6 +337,14 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 9) 
             // Версия разбора: старые сводки (v1) перезагружаются при следующей синхронизации.
             db.execSQL("ALTER TABLE activity_intervals ADD COLUMN analysis_version INTEGER NOT NULL DEFAULT 1")
         }
+        if (oldVersion < 10) {
+            // Тренажёр (trainer intervals.icu) — отдельное поле; гонка определяется только по race/sub_type.
+            db.execSQL("ALTER TABLE activities ADD COLUMN is_trainer INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("CREATE TABLE IF NOT EXISTS app_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            // После обновления один раз перечитываем год активностей из API, чтобы исправить
+            // старые автоматические отметки «гонка» по названию (Вирт. забег и т. п.).
+            db.execSQL("INSERT OR IGNORE INTO app_meta(key, value) VALUES('resync_after_v10', '1')")
+        }
     }
 
     // ---------- users ----------
@@ -468,6 +478,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 9) 
         "id", "user_id", "sport", "name", "date", "start_local", "start_epoch",
         "distance_m", "moving_sec", "elapsed_sec", "load", "avg_hr", "max_hr", "avg_speed",
         "elevation_m", "calories", "avg_power", "norm_power", "ctl", "atl", "is_race", "source", "rpe",
+        "is_trainer",
     )
 
     fun upsertActivities(activities: List<Activity>) {
@@ -508,6 +519,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 9) 
         put("is_race", if (a.isRace) 1 else 0)
         put("source", a.source)
         put("rpe", a.rpe)
+        put("is_trainer", if (a.isTrainer) 1 else 0)
     }
 
     fun activities(userId: Long, sport: Sport? = null, limit: Int = 400): List<Activity> {
@@ -574,7 +586,21 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 9) 
             rpe = if (c.isNull(22)) null else c.getInt(22),
             intervals = intervals[id],
             includeInCalc = calcOverrides[id] ?: false,
+            isTrainer = c.getInt(23) == 1,
         )
+    }
+
+    /** Нужна ли одноразовая полная синхронизация после обновления схемы v10. */
+    fun resyncAfterV10Needed(): Boolean {
+        var needed = false
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM app_meta WHERE key = 'resync_after_v10' LIMIT 1", null
+        ).use { c -> needed = c.moveToFirst() }
+        return needed
+    }
+
+    fun clearResyncAfterV10() {
+        writableDatabase.delete("app_meta", "key = ?", arrayOf("resync_after_v10"))
     }
 
     /** Сводки рабочих отрезков по активностям пользователя (ключ — id активности). */

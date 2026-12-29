@@ -33,7 +33,7 @@ class IntervalsClientHttpTest {
     fun fetchActivitiesUsesBasicAuthAndMapsLoadAndRace() {
         val body = """
             [
-              {"id":"i1","type":"Run","name":"Полумарафон Москва","start_date_local":"2026-12-10T09:00:00","start_date":"2026-12-10T06:00:00Z","moving_time":3600,"elapsed_time":3700,"distance":21097.5,"icu_training_load":150.0,"average_heartrate":165,"max_heartrate":180,"average_speed":3.5},
+              {"id":"i1","type":"Run","name":"Полумарафон Москва","start_date_local":"2026-12-10T09:00:00","start_date":"2026-12-10T06:00:00Z","moving_time":3600,"elapsed_time":3700,"distance":21097.5,"icu_training_load":150.0,"average_heartrate":165,"max_heartrate":180,"average_speed":3.5,"race":true},
               {"id":"i2","type":"Swim","name":"Бассейн","start_date_local":"2026-12-11T09:00:00","moving_time":1800},
               {"id":"i3","type":"Ride","name":"10k easy ride","start_date_local":"2026-12-12T09:00:00","moving_time":1800,"average_heartrate":120,"average_speed":8.0}
             ]
@@ -50,6 +50,7 @@ class IntervalsClientHttpTest {
         assertEquals(Sport.RUN, run.sport)
         assertEquals(150.0, run.load, 0.01)
         assertTrue(run.isRace)
+        assertTrue(!run.isTrainer)
         val bike = activities[1]
         assertEquals(Sport.BIKE, bike.sport)
         // fallback-нагрузка: часы * (HR/LTHR)^2 * 100
@@ -81,6 +82,48 @@ class IntervalsClientHttpTest {
         assertTrue(list[1].isRace)
         assertEquals(null, list[2].rpe)
         assertTrue(!list[2].isRace)
+    }
+
+    @Test
+    fun virtualRunTrainerIsNotRaceByNameButExplicitSubtypeWins() {
+        val body = """
+            [
+              {"id":"t1","type":"VirtualRun","name":"Evening Вирт. забег","trainer":true,"race":false,"sub_type":null,"start_date_local":"2026-11-05T19:53:11","moving_time":2594,"distance":4860,"average_heartrate":122},
+              {"id":"r1","type":"Run","name":"Полумарафон Москва","trainer":false,"race":false,"sub_type":null,"start_date_local":"2026-11-06T09:00:00","moving_time":3600,"distance":21097},
+              {"id":"r2","type":"Run","name":"Обычная тренировка","trainer":false,"race":true,"sub_type":"RACE","start_date_local":"2026-11-07T09:00:00","moving_time":3600,"distance":10000},
+              {"id":"r3","type":"Run","name":"Беговая дорожка","trainer":true,"race":false,"sub_type":null,"start_date_local":"2026-11-08T09:00:00","moving_time":1800,"distance":5000}
+            ]
+        """.trimIndent()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(body))
+        val list = IntervalsClient("key", "0", baseUrl(), http)
+            .fetchActivities(1L, LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30), Profile(userId = 1))
+        assertEquals(4, list.size)
+        assertTrue(!list[0].isRace)
+        assertTrue(list[0].isTrainer)
+        // Название «Полумарафон Москва» без race/sub_type больше не делает гонку.
+        assertTrue(!list[1].isRace)
+        assertTrue(list[2].isRace)
+        assertTrue(!list[2].isTrainer)
+        // Тренажёр с обычным названием — не гонка.
+        assertTrue(list[3].isTrainer)
+        assertTrue(!list[3].isRace)
+    }
+
+    @Test
+    fun fetchStreamsReadsLatLngFromDataAndData2() {
+        val body = """
+            [
+              {"type":"time","data":[0,5,10]},
+              {"type":"latlng","data":[45.009895,45.009766,null],"data2":[38.9701,38.9702,38.9703]}
+            ]
+        """.trimIndent()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(body))
+        val streams = IntervalsClient("key", "0", baseUrl(), http).fetchStreams("i1")
+        assertEquals(2, streams.latlng.size)
+        assertEquals(45.009895, streams.latlng[0].lat, 1e-9)
+        assertEquals(38.9701, streams.latlng[0].lon, 1e-9)
+        assertEquals(45.009766, streams.latlng[1].lat, 1e-9)
+        assertEquals(38.9702, streams.latlng[1].lon, 1e-9)
     }
 
     @Test

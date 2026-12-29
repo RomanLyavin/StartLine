@@ -28,6 +28,22 @@ class RaceFlagsTest {
     @Test
     fun explicitFlagWins() {
         assertTrue(RaceFlags.isRace("Run", "Лёгкая", explicitFlag = true))
+        assertTrue(RaceFlags.isRace("VirtualRun", "Тренажёр", explicitFlag = true, trainer = true))
+    }
+
+    @Test
+    fun trainerAndVirtualTypesAreNotRace() {
+        assertFalse(RaceFlags.isRace("VirtualRun", "Evening Вирт. забег"))
+        assertFalse(RaceFlags.isRace("VirtualRun", "Evening Вирт. забег", trainer = true))
+        assertFalse(RaceFlags.isRace("Run", "Марафон на дорожке", trainer = true))
+        assertFalse(RaceFlags.isRace("VirtualRide", "Гонка Zwift"))
+        assertTrue(RaceFlags.isRace("Run", "Полумарафон Москва", trainer = false))
+    }
+
+    @Test
+    fun intervalsFieldsDisableNameHeuristics() {
+        assertFalse(RaceFlags.isRace("Run", "Полумарафон Москва", allowNameHeuristics = false))
+        assertTrue(RaceFlags.isRace("Run", "Без названия", explicitFlag = true, allowNameHeuristics = false))
     }
 
     @Test

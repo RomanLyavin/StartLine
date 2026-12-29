@@ -248,6 +248,10 @@ class Repository(context: Context) {
     fun lastSyncAt(): Long = prefs.getLong("last_sync", 0L)
     fun athleteName(): String = prefs.getString("athlete_name", "").orEmpty()
 
+    /** Одноразовая полная синхронизация после обновления схемы v10 (исправление старых отметок «гонка»). */
+    fun resyncAfterV10Needed(): Boolean = db.resyncAfterV10Needed()
+    fun clearResyncAfterV10() = db.clearResyncAfterV10()
+
     // ---------- data reads ----------
 
     fun activities(userId: Long, sport: Sport? = null, limit: Int = 400): List<Activity> =

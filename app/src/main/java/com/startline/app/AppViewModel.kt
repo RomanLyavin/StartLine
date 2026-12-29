@@ -866,9 +866,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun maybeAutoSync() {
         if (autoSyncAttempted) return
         autoSyncAttempted = true
+        val u = user ?: return
         val p = profile ?: return
-        if (p.intervalsKey.isNotBlank() && System.currentTimeMillis() - repo.lastSyncAt() > 6 * 3600_000L) {
+        if (p.intervalsKey.isBlank()) return
+        if (repo.resyncAfterV10Needed()) {
+            resyncAfterUpgrade(u)
+            return
+        }
+        if (System.currentTimeMillis() - repo.lastSyncAt() > 6 * 3600_000L) {
             syncNow()
+        }
+    }
+
+    /**
+     * После обновления схемы v10 один раз перечитываем год активностей из intervals.icu,
+     * чтобы гонки/тренажёры определялись по полям race/sub_type/trainer, а не по старым эвристикам.
+     */
+    private fun resyncAfterUpgrade(u: User) {
+        if (syncing || periodSyncing) return
+        syncing = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val to = LocalDate.now()
+                repo.syncPeriod(u.id, to.minusDays(365), to)
+                repo.generatePlan(u.id)
+                loadAllInternal(u)
+                repo.clearResyncAfterV10()
+                message = "Данные обновлены: синхронизирован год, пороги и план пересчитаны"
+            } catch (e: Exception) {
+                repo.logError("sync-upgrade", e.message ?: "upgrade sync error")
+                message = "Не удалось обновить данные: ${e.message ?: "ошибка синхронизации"}"
+            } finally {
+                syncing = false
+            }
         }
     }
 

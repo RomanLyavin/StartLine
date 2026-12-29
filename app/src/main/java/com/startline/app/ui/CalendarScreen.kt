@@ -62,7 +62,7 @@ import java.time.YearMonth
 import java.time.ZoneOffset
 
 @Composable
-fun CalendarScreen(vm: AppViewModel) {
+fun CalendarScreen(vm: AppViewModel, onOpenActivity: (String) -> Unit = {}) {
     val today = LocalDate.now()
     var month by remember { mutableStateOf(YearMonth.now()) }
     var selected by remember { mutableStateOf(today) }
@@ -72,8 +72,10 @@ fun CalendarScreen(vm: AppViewModel) {
     // Группируем один раз на изменение списков, а не 42 раза за перерисовку календаря.
     val racesByDate = remember(vm.races) { vm.races.groupBy { it.date } }
     val workoutsByDate = remember(vm.workouts) { vm.workouts.groupBy { it.date } }
+    val activitiesByDate = remember(vm.activities) { vm.activities.groupBy { it.date } }
     val dayRaces = racesByDate[selected].orEmpty()
     val dayWorkouts = workoutsByDate[selected].orEmpty()
+    val dayActivities = activitiesByDate[selected].orEmpty()
     val futureWorkouts = remember(vm.workouts, today) { vm.workouts.filter { !it.date.isBefore(today) } }
     val planLoad = futureWorkouts.sumOf { it.load }
     val completion = remember(vm.workouts, vm.activities) { PlanMatcher.match(vm.workouts, vm.activities) }
@@ -86,7 +88,7 @@ fun CalendarScreen(vm: AppViewModel) {
     ) {
         ScreenHeader(
             title = "Календарь",
-            subtitle = "Старты и план тренировок",
+            subtitle = "Старты, план и загруженные тренировки",
             actions = { IconAction(Icons.Filled.Add, "Добавить старт", { showAdd = true }) },
         )
 
@@ -136,13 +138,19 @@ fun CalendarScreen(vm: AppViewModel) {
                             val date = month.atDay(dayNum)
                             val races = racesByDate[date].orEmpty()
                             val workouts = workoutsByDate[date].orEmpty()
+                            val acts = activitiesByDate[date].orEmpty()
+                            val plannedPriority = races.maxByOrNull { priorityWeight(it.priority) }?.priority
                             DayCell(
                                 date = date,
                                 selected = date == selected,
                                 today = date == today,
-                                racePriority = races.maxByOrNull { priorityWeight(it.priority) }?.priority,
-                                hasRun = races.any { it.sport == Sport.RUN } || workouts.any { it.sport == Sport.RUN },
-                                hasBike = races.any { it.sport == Sport.BIKE } || workouts.any { it.sport == Sport.BIKE },
+                                racePriority = plannedPriority ?: if (acts.any { it.isRace }) RacePriority.A else null,
+                                hasRun = races.any { it.sport == Sport.RUN } ||
+                                    workouts.any { it.sport == Sport.RUN } ||
+                                    acts.any { it.sport == Sport.RUN },
+                                hasBike = races.any { it.sport == Sport.BIKE } ||
+                                    workouts.any { it.sport == Sport.BIKE } ||
+                                    acts.any { it.sport == Sport.BIKE },
                                 onClick = { selected = date },
                                 modifier = Modifier.weight(1f),
                             )
@@ -166,12 +174,12 @@ fun CalendarScreen(vm: AppViewModel) {
                         color = TextPrimary,
                     )
                 }
-                if (dayRaces.isNotEmpty() || dayWorkouts.isNotEmpty()) {
-                    Pill("${dayRaces.size + dayWorkouts.size}", Lime)
+                if (dayRaces.isNotEmpty() || dayWorkouts.isNotEmpty() || dayActivities.isNotEmpty()) {
+                    Pill("${dayRaces.size + dayWorkouts.size + dayActivities.size}", Lime)
                 }
             }
             Spacer(Modifier.height(10.dp))
-            if (dayRaces.isEmpty() && dayWorkouts.isEmpty()) {
+            if (dayRaces.isEmpty() && dayWorkouts.isEmpty() && dayActivities.isEmpty()) {
                 Text("Свободный день. Ни стартов, ни тренировок.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                 Spacer(Modifier.height(8.dp))
                 GhostButton("Добавить старт", onClick = { showAdd = true })
@@ -198,6 +206,18 @@ fun CalendarScreen(vm: AppViewModel) {
                             completed = completion.containsKey(it.id),
                             onClick = { detailWorkout = it },
                         )
+                    }
+                    if (dayActivities.isNotEmpty()) {
+                        if (dayRaces.isNotEmpty() || dayWorkouts.isNotEmpty()) {
+                            Spacer(Modifier.height(2.dp))
+                        }
+                        SectionLabel("Загруженные тренировки")
+                        dayActivities.forEach { activity ->
+                            ActivityListRow(
+                                activity = activity,
+                                onClick = { onOpenActivity(activity.id) },
+                            )
+                        }
                     }
                 }
             }

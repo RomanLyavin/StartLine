@@ -201,6 +201,7 @@ private fun ActivityCard(activity: Activity, onClick: () -> Unit) {
                         append(Fmt.date(activity.date))
                         if (activity.startLocal.length >= 16) append(" · ${activity.startLocal.substring(11, 16)}")
                         append(" · ${activity.sport.label}")
+                        if (activity.isTrainer) append(" · тренажёр")
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
@@ -269,6 +270,10 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
                 )
             }
             Pill(activity.sport.label, if (activity.sport == Sport.RUN) Lime else Cyan)
+            if (activity.isTrainer && !activity.isRace) {
+                Spacer(Modifier.width(6.dp))
+                Pill("тренажёр", Cyan)
+            }
             if (activity.isRace) {
                 Spacer(Modifier.width(6.dp))
                 Pill("ГОНКА", Orange, solid = true)
@@ -323,12 +328,16 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
                             color = TextPrimary,
                         )
                         Text(
-                            if (activity.isRace) {
-                                "Гонка (включая подтип «гонка» / RACE) учитывается автоматически; " +
-                                    "исключить можно, сняв отметку «гонка» выше."
-                            } else {
-                                "Глубокий разбор: ровный бег — как гонка; явные интервалы бега и отдыха — " +
-                                    "по рабочим отрезкам с учётом RPE."
+                            when {
+                                activity.isRace ->
+                                    "Гонка (подтип «гонка» / RACE или ручная отметка) учитывается автоматически; " +
+                                        "исключить можно, сняв отметку «гонка» выше."
+                                activity.isTrainer ->
+                                    "Тренажёр не считается гонкой автоматически; поставьте галочку вручную, " +
+                                        "если тренировку нужно учесть в расчёте порогов."
+                                else ->
+                                    "Глубокий разбор: ровный бег — как гонка; явные интервалы бега и отдыха — " +
+                                        "по рабочим отрезкам с учётом RPE."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = TextSecondary,
@@ -385,6 +394,7 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
                 StatTile(
                     when {
                         activity.isRace -> "гонка"
+                        activity.isTrainer -> "тренажёр"
                         activity.includeInCalc -> "в расчёте"
                         else -> "тренировка"
                     },
@@ -392,6 +402,7 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
                     Modifier.weight(1f),
                     when {
                         activity.isRace -> Orange
+                        activity.isTrainer -> Cyan
                         activity.includeInCalc -> Lime
                         else -> TextPrimary
                     },
@@ -407,12 +418,85 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            "RPE, подтип «гонка» (RACE) и отрезки загружаются из intervals.icu. Гонки учитываются " +
-                "автоматически; для остальных тренировок поставьте галочку «Учитывать в расчётах» — " +
+            "RPE, подтип «гонка» (RACE), признак «тренажёр» и отрезки загружаются из отдельных полей intervals.icu. " +
+                "Гонки учитываются автоматически; для остальных тренировок поставьте галочку «Учитывать в расчётах» — " +
                 "ровный бег пойдёт как гонка, явные интервалы — по рабочим отрезкам и RPE (вкладка «Модель»).",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
         )
+
+        Spacer(Modifier.height(12.dp))
+
+        CardBox {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    SectionLabel("Маршрут")
+                    Text("Карта тренировки", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                }
+                if (vm.streamsLoading) {
+                    Text("загрузка…", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            when {
+                vm.streamsLoading -> LoadingBlock()
+                vm.streamsError != null -> Text(
+                    "Не удалось загрузить GPS-трек: ${vm.streamsError}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+                vm.streams != null -> {
+                    val gps = vm.streams!!.latlng
+                    if (gps.size >= 2) {
+                        OsmMapView(
+                            points = gps,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Данные карты: © OpenStreetMap contributors",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(
+                                                    Intent.ACTION_VIEW,
+                                                    Uri.parse("https://www.openstreetmap.org/copyright"),
+                                                )
+                                            )
+                                        }
+                                    },
+                            )
+                            Text(
+                                "GPS-трек · ${gps.size} точек",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                            )
+                        }
+                    } else {
+                        Text(
+                            if (activity.isTrainer) {
+                                "Нет GPS-трека: тренировка на тренажёре."
+                            } else {
+                                "Нет GPS-трека: активность записана без GPS."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                }
+                else -> Text("Нет данных", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            }
+        }
 
         Spacer(Modifier.height(12.dp))
 
@@ -470,7 +554,7 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Источник: intervals.icu", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
                     Text(
-                        "Полный анализ, сегменты и карта доступны в веб-версии.",
+                        "Полный анализ и сегменты доступны в веб-версии.",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary,
                     )

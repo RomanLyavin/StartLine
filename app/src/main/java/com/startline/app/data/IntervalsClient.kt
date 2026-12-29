@@ -62,8 +62,9 @@ class IntervalsClient(
     }
 
     /**
-     * Разбирает объект Activity из intervals.icu. RPE берётся из `icu_rpe` (1–10),
-     * признак гонки — из явного `race`/`sub_type=RACE`, а при их отсутствии — из названия/типа.
+     * Разбирает объект Activity из intervals.icu. RPE — из `icu_rpe` (1–10), гонка —
+     * только из отдельных полей `race`/`sub_type=RACE`; `trainer` (тренажёр) и
+     * виртуальные типы гонкой по названию не считаются.
      */
     private fun parseActivity(
         o: JSONObject,
@@ -91,6 +92,7 @@ class IntervalsClient(
         }
         val explicitRace = o.optBoolean("race", false) ||
             o.optString("sub_type").equals("RACE", ignoreCase = true)
+        val trainer = o.optBoolean("trainer", false)
         return Activity(
             id = rawId,
             userId = userId,
@@ -112,9 +114,16 @@ class IntervalsClient(
             normPower = o.intOrNull("weighted_average_watts") ?: o.intOrNull("icu_weighted_avg_watts"),
             ctl = o.doubleOrNull("icu_ctl"),
             atl = o.doubleOrNull("icu_atl"),
-            isRace = RaceFlags.isRace(o.optString("type"), o.optString("name"), explicitFlag = explicitRace),
+            isRace = RaceFlags.isRace(
+                o.optString("type"),
+                o.optString("name"),
+                explicitFlag = explicitRace,
+                trainer = trainer,
+                allowNameHeuristics = false,
+            ),
             source = "intervals",
             rpe = o.intOrNull("icu_rpe")?.takeIf { it in 1..10 },
+            isTrainer = trainer,
         )
     }
 
@@ -157,6 +166,7 @@ class IntervalsClient(
         var speed: List<Double?> = emptyList()
         var distance: List<Double?> = emptyList()
         var altitude: List<Double?> = emptyList()
+        var latlng: List<GeoPoint> = emptyList()
         for (i in 0 until array.length()) {
             val o = array.optJSONObject(i) ?: continue
             val data = o.optJSONArray("data") ?: continue
@@ -166,13 +176,24 @@ class IntervalsClient(
                 "velocity_smooth" -> speed = nullableDoubles(data)
                 "distance" -> distance = nullableDoubles(data)
                 "altitude", "fixed_altitude" -> altitude = nullableDoubles(data)
+                "latlng" -> {
+                    // intervals.icu отдаёт latlng как два параллельных массива:
+                    // data — широта, data2 — долгота.
+                    val lat = nullableDoubles(data)
+                    val lon = o.optJSONArray("data2")?.let { nullableDoubles(it) }.orEmpty()
+                    latlng = lat.indices.mapNotNull { idx ->
+                        val la = lat.getOrNull(idx) ?: return@mapNotNull null
+                        val lo = lon.getOrNull(idx) ?: return@mapNotNull null
+                        if (la in -90.0..90.0 && lo in -180.0..180.0) GeoPoint(la, lo) else null
+                    }
+                }
             }
         }
         if (time.isEmpty()) {
-            val n = maxOf(hr.size, speed.size, distance.size)
+            val n = maxOf(hr.size, speed.size, distance.size, latlng.size)
             time = (0 until n).toList()
         }
-        return ActivityStreams(time, hr, speed, distance, altitude)
+        return ActivityStreams(time, hr, speed, distance, altitude, latlng)
     }
 
     fun fetchActivity(userId: Long, activityId: String): Activity? =

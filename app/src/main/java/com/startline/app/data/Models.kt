@@ -134,7 +134,12 @@ data class Activity(
     val intervals: ActivityIntervals? = null,
     /** Ручная галочка «Учитывать в расчётах» (глубокий разбор: ровный бег как гонка, интервалы по RPE). */
     val includeInCalc: Boolean = false,
+    /** Тренировка на тренажёре/дорожке (поле trainer intervals.icu); не считается гонкой по названию. */
+    val isTrainer: Boolean = false,
 )
+
+/** GPS-точка трека (широта/долгота, градусы). */
+data class GeoPoint(val lat: Double, val lon: Double)
 
 /**
  * Сводка рабочих отрезков интервальной тренировки из intervals.icu.
@@ -214,6 +219,8 @@ data class ActivityStreams(
     val speed: List<Double?>,
     val distance: List<Double?>,
     val altitude: List<Double?>,
+    /** GPS-трек из потока latlng (data — широта, data2 — долгота); пусто, если GPS не записан. */
+    val latlng: List<GeoPoint> = emptyList(),
 )
 
 data class UserRecord(
