@@ -245,9 +245,12 @@ fun DashboardScreen(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     weekWorkouts.take(4).forEach {
+                        val done = completion.containsKey(it.id)
                         WorkoutRow(
                             it,
-                            completed = completion.containsKey(it.id),
+                            completed = done,
+                            missed = it.date.isBefore(today) && !done,
+                            outcome = vm.workoutOutcomes[it.id],
                             onClick = { detailWorkout = it },
                         )
                     }
@@ -378,10 +381,17 @@ fun DashboardScreen(
 
     val openedWorkout = detailWorkout
     if (openedWorkout != null) {
+        val done = completion.containsKey(openedWorkout.id)
         WorkoutDetailDialog(
             workout = openedWorkout,
             profile = vm.profile,
-            completed = completion.containsKey(openedWorkout.id),
+            completed = done,
+            missed = openedWorkout.date.isBefore(today) && !done,
+            outcome = vm.workoutOutcomes[openedWorkout.id],
+            onResolveOutcome = { id, reason, action, movedTo ->
+                vm.resolveMissedWorkout(id, reason, action, movedTo)
+            },
+            onClearOutcome = { vm.clearWorkoutOutcome(it) },
             onDismiss = { detailWorkout = null },
         )
     }

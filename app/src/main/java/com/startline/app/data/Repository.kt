@@ -269,6 +269,45 @@ class Repository(context: Context) {
 
     fun workouts(userId: Long): List<Workout> = db.workouts(userId)
 
+    fun workoutOutcomes(userId: Long): List<WorkoutOutcome> = db.workoutOutcomes(userId)
+
+    /**
+     * Фиксирует решение по пропущенной тренировке (причина + перенос/игнорирование)
+     * и пересобирает план: игнорируемые и перенесённые пропуски не снижают нагрузку,
+     * а перенесённая тренировка появляется на выбранной дате.
+     */
+    @Synchronized
+    fun resolveMissedWorkout(
+        userId: Long,
+        workoutId: Long,
+        reason: MissedReason,
+        action: MissedAction,
+        movedTo: LocalDate? = null,
+    ): List<Workout> {
+        if (action == MissedAction.RESCHEDULED && movedTo == null) {
+            throw IllegalArgumentException("Не выбрана дата переноса")
+        }
+        db.deleteRescheduledCopies(userId, workoutId)
+        db.saveWorkoutOutcome(
+            userId,
+            WorkoutOutcome(
+                workoutId = workoutId,
+                reason = reason,
+                action = action,
+                movedTo = movedTo.takeIf { action == MissedAction.RESCHEDULED },
+            ),
+        )
+        return generatePlan(userId)
+    }
+
+    /** Отменяет решение по пропущенной тренировке и удаляет созданную переносом копию. */
+    @Synchronized
+    fun clearWorkoutOutcome(userId: Long, workoutId: Long): List<Workout> {
+        db.deleteWorkoutOutcome(userId, workoutId)
+        db.deleteRescheduledCopies(userId, workoutId)
+        return generatePlan(userId)
+    }
+
     fun analysis(userId: Long): Pair<Long, String>? = db.analysis(userId)
 
     /** Ручная отметка «гонка» для активности (переопределяет автоопределение). */
@@ -559,6 +598,7 @@ class Repository(context: Context) {
         val fatigue = FatigueEngine.compute(activities, wellness(userId, 120), today)
         val races = races(userId)
         val oldWorkouts = db.workouts(userId)
+        val outcomes = db.workoutOutcomes(userId).associateBy { it.workoutId }
 
         // Первая генерация: фиксируем понедельник текущей недели как якорь блоков и волн разгрузок.
         if (profile.waveAnchorEpochDay <= 0L) {
@@ -568,7 +608,9 @@ class Repository(context: Context) {
 
         // Адаптация по факту: недовыполненная/пропущенная качественная тренировка снижает
         // интенсивность следующей; повторная пересборка плана не накапливает снижение.
-        val feedback = executionFeedback(userId, oldWorkouts, activities, today)
+        // Пропуски, по которым пользователь указал причину и выбрал перенос/игнорирование,
+        // не считаются пропущенными для корректировки.
+        val feedback = executionFeedback(userId, oldWorkouts, activities, today, outcomes.keys)
 
         val plan = PlanEngine.generate(
             profile = profile,
@@ -578,9 +620,37 @@ class Repository(context: Context) {
             strengthAnchorDay = today,
             feedback = feedback,
         )
-        db.replaceWorkouts(userId, plan, today)
+        val withReschedules = applyReschedules(plan, oldWorkouts, outcomes, today)
+        db.replaceWorkouts(userId, withReschedules, today)
         setPlanNote(userId, feedback.note.takeIf { feedback.needsAdjustment })
         return db.workouts(userId)
+    }
+
+    /** Добавляет в свежий план тренировки, перенесённые пользователем на сегодня/будущее. */
+    private fun applyReschedules(
+        plan: List<Workout>,
+        oldWorkouts: List<Workout>,
+        outcomes: Map<Long, WorkoutOutcome>,
+        today: LocalDate,
+    ): List<Workout> {
+        if (outcomes.isEmpty()) return plan
+        val byId = oldWorkouts.associateBy { it.id }
+        val result = ArrayList<Workout>(plan)
+        for (outcome in outcomes.values) {
+            if (outcome.action != MissedAction.RESCHEDULED) continue
+            val target = outcome.movedTo ?: continue
+            if (target.isBefore(today)) continue
+            val original = byId[outcome.workoutId] ?: continue
+            if (original.rescheduledFromId != 0L) continue
+            result.add(
+                original.copy(
+                    id = 0,
+                    date = target,
+                    rescheduledFromId = original.id,
+                )
+            )
+        }
+        return result.sortedWith(compareBy({ it.date }, { it.sport.ordinal }))
     }
 
     private fun executionFeedback(
@@ -588,9 +658,10 @@ class Repository(context: Context) {
         workouts: List<Workout>,
         activities: List<Activity>,
         today: LocalDate,
+        handledMissedIds: Set<Long> = emptySet(),
     ): ExecutionFeedback {
         val match = ExecutionAnalyzer.latestQualityMatch(workouts, activities, today)
-        val missed = ExecutionAnalyzer.latestMissed(workouts, activities, today)
+        val missed = ExecutionAnalyzer.latestMissed(workouts, activities, today, handledMissedIds)
         if (match == null) {
             return missed?.let { ExecutionAnalyzer.evaluateMissed(it) } ?: ExecutionFeedback()
         }

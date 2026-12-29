@@ -200,10 +200,13 @@ fun CalendarScreen(vm: AppViewModel, onOpenActivity: (String) -> Unit = {}) {
                         )
                     }
                     dayWorkouts.forEach {
+                        val done = completion.containsKey(it.id)
                         WorkoutRow(
                             it,
                             showDate = false,
-                            completed = completion.containsKey(it.id),
+                            completed = done,
+                            missed = it.date.isBefore(today) && !done,
+                            outcome = vm.workoutOutcomes[it.id],
                             onClick = { detailWorkout = it },
                         )
                     }
@@ -322,9 +325,12 @@ fun CalendarScreen(vm: AppViewModel, onOpenActivity: (String) -> Unit = {}) {
                     Spacer(Modifier.height(10.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items.forEach {
+                            val done = completion.containsKey(it.id)
                             WorkoutRow(
                                 it,
-                                completed = completion.containsKey(it.id),
+                                completed = done,
+                                missed = it.date.isBefore(today) && !done,
+                                outcome = vm.workoutOutcomes[it.id],
                                 onClick = { detailWorkout = it },
                             )
                         }
@@ -345,10 +351,17 @@ fun CalendarScreen(vm: AppViewModel, onOpenActivity: (String) -> Unit = {}) {
 
     val openedWorkout = detailWorkout
     if (openedWorkout != null) {
+        val done = completion.containsKey(openedWorkout.id)
         WorkoutDetailDialog(
             workout = openedWorkout,
             profile = vm.profile,
-            completed = completion.containsKey(openedWorkout.id),
+            completed = done,
+            missed = openedWorkout.date.isBefore(today) && !done,
+            outcome = vm.workoutOutcomes[openedWorkout.id],
+            onResolveOutcome = { id, reason, action, movedTo ->
+                vm.resolveMissedWorkout(id, reason, action, movedTo)
+            },
+            onClearOutcome = { vm.clearWorkoutOutcome(it) },
             onDismiss = { detailWorkout = null },
         )
     }

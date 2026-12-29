@@ -16,6 +16,8 @@ import com.startline.app.data.Activity
 import com.startline.app.data.ActivityStreams
 import com.startline.app.data.Fmt
 import com.startline.app.data.IntervalsClient
+import com.startline.app.data.MissedAction
+import com.startline.app.data.MissedReason
 import com.startline.app.data.Profile
 import com.startline.app.data.Race
 import com.startline.app.data.Repository
@@ -26,6 +28,7 @@ import com.startline.app.data.WatchConnection
 import com.startline.app.data.WatchProvider
 import com.startline.app.data.WellnessDay
 import com.startline.app.data.Workout
+import com.startline.app.data.WorkoutOutcome
 import com.startline.app.domain.AthleteModel
 import com.startline.app.domain.AthleteModelBuilder
 import com.startline.app.domain.FatigueEngine
@@ -66,6 +69,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var races by mutableStateOf<List<Race>>(emptyList())
         private set
     var workouts by mutableStateOf<List<Workout>>(emptyList())
+        private set
+    /** Решения по пропущенным тренировкам: причина + перенос/игнорирование (ключ — id тренировки). */
+    var workoutOutcomes by mutableStateOf<Map<Long, WorkoutOutcome>>(emptyMap())
         private set
     var fatigue by mutableStateOf(FatigueState())
         private set
@@ -635,6 +641,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         wellness = emptyList()
         races = emptyList()
         workouts = emptyList()
+        workoutOutcomes = emptyMap()
         fatigue = FatigueState()
         model = AthleteModel()
         thresholdEstimate = ThresholdEstimate()
@@ -945,6 +952,44 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 message = e.message ?: "Не удалось собрать план"
             } finally {
                 generating = false
+            }
+        }
+    }
+
+    /** Пропуск тренировки: причина + перенос на другой день или игнорирование. */
+    fun resolveMissedWorkout(
+        workoutId: Long,
+        reason: MissedReason,
+        action: MissedAction,
+        movedTo: LocalDate? = null,
+    ) {
+        val u = user ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repo.resolveMissedWorkout(u.id, workoutId, reason, action, movedTo)
+                loadAllInternal(u)
+                message = when (action) {
+                    MissedAction.RESCHEDULED ->
+                        "Тренировка перенесена на ${movedTo?.let { Fmt.dateFull(it) } ?: "другой день"}"
+                    MissedAction.IGNORED ->
+                        "Пропуск отмечен: ${reason.label.lowercase()} — план пересобран без снижения за пропуск"
+                }
+            } catch (e: Exception) {
+                message = e.message ?: "Не удалось сохранить причину пропуска"
+            }
+        }
+    }
+
+    /** Отменяет решение по пропущенной тренировке (и удаляет созданную переносом копию). */
+    fun clearWorkoutOutcome(workoutId: Long) {
+        val u = user ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repo.clearWorkoutOutcome(u.id, workoutId)
+                loadAllInternal(u)
+                message = "Отметка о пропуске снята, план пересобран"
+            } catch (e: Exception) {
+                message = e.message ?: "Не удалось снять отметку"
             }
         }
     }
@@ -1268,6 +1313,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val mod = AthleteModelBuilder.build(p, acts, fat, today)
             val thresholds = repo.thresholdEstimate(u.id, today)
             val wks = repo.workouts(u.id)
+            val outcomes = repo.workoutOutcomes(u.id).associateBy { it.workoutId }
             val a = repo.analysis(u.id)
             val connections = repo.watchConnections()
             val currentUser = repo.currentUser() ?: u
@@ -1280,6 +1326,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             wellness = w
             races = r
             workouts = wks
+            workoutOutcomes = outcomes
             fatigue = fat
             model = mod
             thresholdEstimate = thresholds

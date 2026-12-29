@@ -215,6 +215,38 @@ class PlanEngineTest {
     }
 
     @Test
+    fun runDaysMaskPlacesRunsOnSelectedDays() {
+        // Дни бега: Пн, Ср, Пт, Вс (биты 0, 2, 4, 6); силовая — отдельно в четверг.
+        val p = Profile(
+            userId = 1, trainingDays = 4, loadWeeksBeforeUnload = 4,
+            runDaysMask = (1 shl 0) or (1 shl 2) or (1 shl 4) or (1 shl 6),
+            longRunDay = 7, highIntensityDay = 2, strengthDay = 4, strengthEveryWeeks = 4,
+        )
+        val plan = PlanEngine.generate(p, FatigueState(ctl = 60.0), emptyList(), today, weeks = 1)
+        val runs = plan.filter { it.sport == Sport.RUN }
+        assertEquals(setOf(0L, 2L, 4L, 6L), runs.map { ChronoUnit.DAYS.between(today, it.date) }.toSet())
+        assertEquals(4, runs.size)
+        assertTrue(runs.any { it.type == "long" && ChronoUnit.DAYS.between(today, it.date) == 6L })
+        assertTrue(plan.any { it.sport == Sport.STRENGTH && ChronoUnit.DAYS.between(today, it.date) == 3L })
+    }
+
+    @Test
+    fun runDaysMaskBikeDayHasPriorityOverRunOnSameDay() {
+        // Бег: Пн и Ср; вело: Ср. В среду должна остаться велотренировка, бег только в понедельник.
+        val p = Profile(
+            userId = 1, trainingDays = 2, loadWeeksBeforeUnload = 4,
+            runDaysMask = (1 shl 0) or (1 shl 2), bikeDaysMask = 1 shl 2,
+            longRunDay = 7, highIntensityDay = 2, strengthDay = 4, strengthEveryWeeks = 4,
+        )
+        val plan = PlanEngine.generate(p, FatigueState(ctl = 60.0), emptyList(), today, weeks = 1)
+        val runs = plan.filter { it.sport == Sport.RUN }
+        assertEquals(listOf(0L), runs.map { ChronoUnit.DAYS.between(today, it.date) })
+        assertTrue(plan.any {
+            it.sport == Sport.BIKE && ChronoUnit.DAYS.between(today, it.date) == 2L
+        })
+    }
+
+    @Test
     fun bikeDaysKeepAtLeastOneRunDayWhenTwoTrainingDays() {
         val p = Profile(
             userId = 1, trainingDays = 2, longRunDay = 6, highIntensityDay = 2, strengthDay = 4,

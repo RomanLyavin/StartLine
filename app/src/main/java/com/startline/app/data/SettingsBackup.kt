@@ -44,6 +44,7 @@ object SettingsBackup {
         root.put("periodization", profile.periodization)
         root.put("loadWeeksBeforeUnload", profile.loadWeeksBeforeUnload)
         root.put("bikeDaysMask", profile.bikeDaysMask)
+        root.put("runDaysMask", profile.runDaysMask)
         root.put("waveAnchorEpochDay", profile.waveAnchorEpochDay)
         if (includeKeys) {
             root.put("intervalsKey", profile.intervalsKey)
@@ -103,6 +104,7 @@ object SettingsBackup {
             periodization = root.optString("periodization").takeIf { it.isNotBlank() } ?: "VOLUME_FIRST",
             loadWeeksBeforeUnload = (intOrNull("loadWeeksBeforeUnload") ?: 3).coerceIn(1, 4),
             bikeDaysMask = (intOrNull("bikeDaysMask") ?: 0).coerceIn(0, 127),
+            runDaysMask = (intOrNull("runDaysMask") ?: 0).coerceIn(0, 127),
             waveAnchorEpochDay = root.optLong("waveAnchorEpochDay", 0L).coerceAtLeast(0L),
         )
     }

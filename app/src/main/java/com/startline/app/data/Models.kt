@@ -86,6 +86,8 @@ data class Profile(
     val loadWeeksBeforeUnload: Int = 3,
     /** Битовая маска дней велотренировок: бит 0 — понедельник … бит 6 — воскресенье. */
     val bikeDaysMask: Int = 0,
+    /** Битовая маска дней беговых тренировок: бит 0 — понедельник … бит 6 — воскресенье (0 — авто). */
+    val runDaysMask: Int = 0,
     /** Понедельник (epochDay), с которого отсчитываются блоки и волны разгрузок. */
     val waveAnchorEpochDay: Long = 0L,
 ) {
@@ -211,6 +213,37 @@ data class Workout(
     val restSec: Int = 0,
     /** Целевая пульсовая зона 1..5 (0 — не задана). */
     val zoneIndex: Int = 0,
+    /** id исходной пропущенной тренировки, если эта запись создана переносом. */
+    val rescheduledFromId: Long = 0,
+)
+
+/** Причина пропуска запланированной тренировки. */
+enum class MissedReason(val key: String, val label: String) {
+    ILLNESS("illness", "Болезнь"),
+    INJURY("injury", "Травма"),
+    NO_TIME("no_time", "Нет времени");
+
+    companion object {
+        fun fromKey(key: String?): MissedReason? = entries.firstOrNull { it.key == key }
+    }
+}
+
+/** Что пользователь решил сделать с пропущенной тренировкой. */
+enum class MissedAction(val key: String, val label: String) {
+    RESCHEDULED("rescheduled", "Перенесено"),
+    IGNORED("ignored", "Игнорировано");
+
+    companion object {
+        fun fromKey(key: String?): MissedAction? = entries.firstOrNull { it.key == key }
+    }
+}
+
+/** Решение по пропущенной тренировке (причина + перенос или игнорирование). */
+data class WorkoutOutcome(
+    val workoutId: Long,
+    val reason: MissedReason,
+    val action: MissedAction,
+    val movedTo: LocalDate? = null,
 )
 
 data class ActivityStreams(

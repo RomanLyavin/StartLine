@@ -34,15 +34,24 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,11 +71,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.startline.app.data.Activity
 import com.startline.app.data.Fmt
+import com.startline.app.data.MissedAction
+import com.startline.app.data.MissedReason
 import com.startline.app.data.Profile
 import com.startline.app.data.Sport
 import com.startline.app.data.Workout
+import com.startline.app.data.WorkoutOutcome
 import com.startline.app.domain.DailyPoint
 import com.startline.app.domain.WorkoutDetails
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
 import kotlin.math.max
 import kotlin.math.min
 
@@ -527,6 +542,8 @@ fun WorkoutRow(
     modifier: Modifier = Modifier,
     showDate: Boolean = true,
     completed: Boolean = false,
+    missed: Boolean = false,
+    outcome: WorkoutOutcome? = null,
     onClick: (() -> Unit)? = null,
 ) {
     Row(
@@ -583,9 +600,29 @@ fun WorkoutRow(
             )
         }
         Spacer(Modifier.width(8.dp))
-        if (completed) {
-            Pill("выполнено", Lime)
-            Spacer(Modifier.width(6.dp))
+        when {
+            completed -> {
+                Pill("выполнено", Lime)
+                Spacer(Modifier.width(6.dp))
+            }
+            outcome != null -> {
+                Pill(
+                    when (outcome.action) {
+                        MissedAction.RESCHEDULED -> "перенесено"
+                        MissedAction.IGNORED -> "игнор"
+                    },
+                    if (outcome.action == MissedAction.RESCHEDULED) Cyan else TextSecondary,
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            missed -> {
+                Pill("пропущено", Orange)
+                Spacer(Modifier.width(6.dp))
+            }
+            workout.rescheduledFromId != 0L -> {
+                Pill("перенос", Cyan)
+                Spacer(Modifier.width(6.dp))
+            }
         }
         Text(
             Fmt.load(workout.load),
@@ -605,14 +642,21 @@ fun WorkoutRow(
 }
 
 /** Диалог с подробной схемой плановой тренировки (открывается по нажатию на строку). */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WorkoutDetailDialog(
     workout: Workout,
     profile: Profile?,
     completed: Boolean = false,
+    missed: Boolean = false,
+    outcome: WorkoutOutcome? = null,
+    onResolveOutcome: ((Long, MissedReason, MissedAction, LocalDate?) -> Unit)? = null,
+    onClearOutcome: ((Long) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val scheme = WorkoutDetails.build(workout, profile)
+    var reason by remember(workout.id, outcome) { mutableStateOf(outcome?.reason) }
+    var showReschedulePicker by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceDark,
@@ -632,6 +676,7 @@ fun WorkoutDetailDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Pill(workout.phase, Cyan)
                     if (completed) Pill("выполнено", Lime)
+                    if (workout.rescheduledFromId != 0L) Pill("перенос", Cyan)
                     if (workout.type == "race") Pill("СТАРТ", Orange, solid = true)
                 }
             }
@@ -713,12 +758,115 @@ fun WorkoutDetailDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
+
+                if ((missed || outcome != null) && onResolveOutcome != null) {
+                    Spacer(Modifier.height(14.dp))
+                    SectionLabel("Пропуск тренировки")
+                    Spacer(Modifier.height(6.dp))
+                    if (outcome != null) {
+                        Text(
+                            "Отмечено: ${outcome.reason.label.lowercase()} · " + when (outcome.action) {
+                                MissedAction.RESCHEDULED ->
+                                    "перенесено на ${outcome.movedTo?.let { Fmt.dateFull(it) } ?: "другой день"}"
+                                MissedAction.IGNORED ->
+                                    "игнорируется (план не снижает нагрузку за этот пропуск)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                        )
+                    } else {
+                        Text(
+                            "Тренировка прошла, но не выполнена. Укажите причину и выберите, что с ней сделать.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SelectChip("Болезнь", reason == MissedReason.ILLNESS, { reason = MissedReason.ILLNESS })
+                        SelectChip("Травма", reason == MissedReason.INJURY, { reason = MissedReason.INJURY })
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SelectChip("Нет времени", reason == MissedReason.NO_TIME, { reason = MissedReason.NO_TIME })
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (reason == null) "Сначала выберите причину, затем действие." else "Причина: ${reason!!.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (reason == null) Orange else TextSecondary,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    GhostButton(
+                        "Перенести на другой день",
+                        onClick = { showReschedulePicker = true },
+                        enabled = reason != null,
+                    )
+                    GhostButton(
+                        "Игнорировать",
+                        onClick = {
+                            val selected = reason
+                            if (selected != null) {
+                                onResolveOutcome.invoke(workout.id, selected, MissedAction.IGNORED, null)
+                                onDismiss()
+                            }
+                        },
+                        enabled = reason != null,
+                    )
+                    if (outcome != null && onClearOutcome != null) {
+                        GhostButton(
+                            "Отменить отметку",
+                            onClick = {
+                                onClearOutcome.invoke(workout.id)
+                                onDismiss()
+                            },
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("Закрыть", color = Lime) }
         },
     )
+
+    if (showReschedulePicker) {
+        val today = LocalDate.now()
+        val initial = outcome?.movedTo?.takeIf { !it.isBefore(today) } ?: today.plusDays(1)
+        val selectable = remember(today) {
+            object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                    utcTimeMillis >= today.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+            }
+        }
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+            selectableDates = selectable,
+        )
+        DatePickerDialog(
+            onDismissRequest = { showReschedulePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    val picked = state.selectedDateMillis?.let {
+                        Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()
+                    }
+                    val selected = reason
+                    if (picked != null && selected != null && !picked.isBefore(today)) {
+                        showReschedulePicker = false
+                        onResolveOutcome?.invoke(workout.id, selected, MissedAction.RESCHEDULED, picked)
+                        onDismiss()
+                    }
+                }) { Text("Перенести", color = Lime) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReschedulePicker = false }) {
+                    Text("Отмена", color = TextSecondary)
+                }
+            },
+        ) {
+            DatePicker(state = state)
+        }
+    }
 }
 
 /** Компактная строка загруженной (фактической) тренировки — для календаря и списков по датам. */

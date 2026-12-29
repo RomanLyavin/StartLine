@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.time.LocalDate
 
-class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 10) {
+class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 11) {
 
     init {
         // WAL: чтение не блокируется записью во время синхронизации и пересборки плана.
@@ -57,6 +57,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 10)
                 periodization TEXT NOT NULL DEFAULT 'VOLUME_FIRST',
                 load_weeks_before_unload INTEGER NOT NULL DEFAULT 3,
                 bike_days_mask INTEGER NOT NULL DEFAULT 0,
+                run_days_mask INTEGER NOT NULL DEFAULT 0,
                 wave_anchor_day INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
@@ -182,11 +183,25 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 10)
                 reps INTEGER NOT NULL DEFAULT 0,
                 rep_sec INTEGER NOT NULL DEFAULT 0,
                 rest_sec INTEGER NOT NULL DEFAULT 0,
-                zone_index INTEGER NOT NULL DEFAULT 0
+                zone_index INTEGER NOT NULL DEFAULT 0,
+                rescheduled_from_id INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX idx_workouts_user_date ON workouts(user_id, date)")
+        db.execSQL(
+            """
+            CREATE TABLE workout_outcomes(
+                user_id INTEGER NOT NULL,
+                workout_id INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                action TEXT NOT NULL,
+                moved_to TEXT,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY(user_id, workout_id)
+            )
+            """.trimIndent()
+        )
         db.execSQL(
             """
             CREATE TABLE ai_analysis(
@@ -345,6 +360,24 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 10)
             // старые автоматические отметки «гонка» по названию (Вирт. забег и т. п.).
             db.execSQL("INSERT OR IGNORE INTO app_meta(key, value) VALUES('resync_after_v10', '1')")
         }
+        if (oldVersion < 11) {
+            // Дни беговых тренировок и решения по пропущенным тренировкам (перенос/игнорирование).
+            db.execSQL("ALTER TABLE profiles ADD COLUMN run_days_mask INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE workouts ADD COLUMN rescheduled_from_id INTEGER NOT NULL DEFAULT 0")
+            db.execSQL(
+                """
+                CREATE TABLE workout_outcomes(
+                    user_id INTEGER NOT NULL,
+                    workout_id INTEGER NOT NULL,
+                    reason TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    moved_to TEXT,
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY(user_id, workout_id)
+                )
+                """.trimIndent()
+            )
+        }
     }
 
     // ---------- users ----------
@@ -432,6 +465,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 10)
                     periodization = c.str("periodization") ?: "VOLUME_FIRST",
                     loadWeeksBeforeUnload = (c.intOrNull("load_weeks_before_unload") ?: 3).coerceIn(1, 4),
                     bikeDaysMask = (c.intOrNull("bike_days_mask") ?: 0) and 0x7F,
+                    runDaysMask = (c.intOrNull("run_days_mask") ?: 0) and 0x7F,
                     waveAnchorEpochDay = c.longOrZero("wave_anchor_day"),
                 )
             }
@@ -466,6 +500,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 10)
             put("periodization", p.periodization)
             put("load_weeks_before_unload", p.loadWeeksBeforeUnload.coerceIn(1, 4))
             put("bike_days_mask", p.bikeDaysMask and 0x7F)
+            put("run_days_mask", p.runDaysMask and 0x7F)
             put("wave_anchor_day", p.waveAnchorEpochDay)
             put("updated_at", System.currentTimeMillis())
         }
@@ -909,6 +944,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 10)
                     put("rep_sec", w.repSec)
                     put("rest_sec", w.restSec)
                     put("zone_index", w.zoneIndex)
+                    put("rescheduled_from_id", w.rescheduledFromId)
                 }
                 db.insert("workouts", null, values)
             }
@@ -942,11 +978,61 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 10)
                         repSec = c.intOrNull("rep_sec") ?: 0,
                         restSec = c.intOrNull("rest_sec") ?: 0,
                         zoneIndex = c.intOrNull("zone_index") ?: 0,
+                        rescheduledFromId = c.longOrZero("rescheduled_from_id"),
                     )
                 )
             }
         }
         return result
+    }
+
+    // ---------- решения по пропущенным тренировкам ----------
+
+    fun workoutOutcomes(userId: Long): List<WorkoutOutcome> {
+        val result = ArrayList<WorkoutOutcome>()
+        readableDatabase.query(
+            "workout_outcomes", null, "user_id = ?", arrayOf(userId.toString()),
+            null, null, null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.longOrZero("workout_id")
+                val reason = MissedReason.fromKey(c.str("reason")) ?: continue
+                val action = MissedAction.fromKey(c.str("action")) ?: continue
+                val moved = c.str("moved_to")?.takeIf { it.isNotBlank() }
+                    ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                result.add(WorkoutOutcome(id, reason, action, moved))
+            }
+        }
+        return result
+    }
+
+    fun saveWorkoutOutcome(userId: Long, outcome: WorkoutOutcome) {
+        val values = ContentValues().apply {
+            put("user_id", userId)
+            put("workout_id", outcome.workoutId)
+            put("reason", outcome.reason.key)
+            put("action", outcome.action.key)
+            put("moved_to", outcome.movedTo?.toString())
+            put("created_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict(
+            "workout_outcomes", null, values, SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun deleteWorkoutOutcome(userId: Long, workoutId: Long) {
+        writableDatabase.delete(
+            "workout_outcomes", "user_id = ? AND workout_id = ?",
+            arrayOf(userId.toString(), workoutId.toString()),
+        )
+    }
+
+    /** Удаляет созданные переносом копии тренировки (при отмене/изменении решения). */
+    fun deleteRescheduledCopies(userId: Long, originalWorkoutId: Long) {
+        writableDatabase.delete(
+            "workouts", "user_id = ? AND rescheduled_from_id = ?",
+            arrayOf(userId.toString(), originalWorkoutId.toString()),
+        )
     }
 
     // ---------- AI ----------

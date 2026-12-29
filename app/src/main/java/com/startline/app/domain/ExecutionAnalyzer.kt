@@ -107,12 +107,22 @@ object ExecutionAnalyzer {
         return null
     }
 
-    /** Последняя пропущенная качественная тренировка (дата раньше сегодня, активности в тот день нет). */
-    fun latestMissed(workouts: List<Workout>, activities: List<Activity>, today: LocalDate): Workout? {
+    /**
+     * Последняя пропущенная качественная тренировка (дата раньше сегодня, активности в тот день нет).
+     * @param handledIds тренировки, по которым пользователь уже указал причину и выбрал
+     * «перенести» или «игнорировать» — они не снижают следующий план.
+     */
+    fun latestMissed(
+        workouts: List<Workout>,
+        activities: List<Activity>,
+        today: LocalDate,
+        handledIds: Set<Long> = emptySet(),
+    ): Workout? {
         val from = today.minusDays(HISTORY_DAYS)
         val withActivity = activities.filter { it.movingSec >= MIN_ACTIVITY_SEC }.map { it.date to it.sport }.toSet()
         return workouts
             .filter { isQualityType(it.type) && it.date.isBefore(today) && !it.date.isBefore(from) }
+            .filter { it.id !in handledIds }
             .filter { (it.date to it.sport) !in withActivity }
             .sortedWith(compareByDescending<Workout> { it.date }.thenByDescending { it.load })
             .firstOrNull()

@@ -721,6 +721,7 @@ object PlanEngine {
      * Количество занятий ограничено настройкой «дней в неделю».
      */
     private fun allocateSlots(profile: Profile, scheme: PeriodizationScheme): List<PlanSlot> {
+        if ((profile.runDaysMask and 0x7F) != 0) return allocateSlotsByRunDays(profile, scheme)
         val trainingDays = profile.trainingDays.coerceIn(1, 7)
         val mask = profile.bikeDaysMask and 0x7F
         val bikeDays = (0..6).filter { (mask shr it) and 1 == 1 }
@@ -792,6 +793,89 @@ object PlanEngine {
                 pi++
             }
         }
+        return slots
+    }
+
+    /**
+     * Явное расписание по дням недели: пользователь отмечает конкретные дни бега
+     * ([Profile.runDaysMask]) и вело ([Profile.bikeDaysMask]).
+     *  - На каждом выбранном дне бега ставится беговая сессия (длинная, лёгкая,
+     *    качественная или дополнительная по схеме);
+     *  - День, отмеченный и для бега, и для вело, занимает велосипед (бег в этот день не ставится);
+     *  - Силовая ставится дополнительно в выбранный день силовой (если он не совпадает с бегом/вело —
+     *    как отдельная тренировка в этот день; частота и подводка/разгрузка учитываются в недельном цикле).
+     */
+    private fun allocateSlotsByRunDays(profile: Profile, scheme: PeriodizationScheme): List<PlanSlot> {
+        val bikeMask = profile.bikeDaysMask and 0x7F
+        val bikeDays = (0..6).filter { (bikeMask shr it) and 1 == 1 }
+        val bikeSet = bikeDays.toSet()
+        val runMask = profile.runDaysMask and 0x7F
+        val runDays = (0..6).filter { ((runMask shr it) and 1 == 1) && it !in bikeSet }
+        val totalDays = bikeDays.size + runDays.size
+        val slots = ArrayList<PlanSlot>()
+        val usedDays = HashSet<Int>()
+
+        bikeDays.forEachIndexed { i, day ->
+            usedDays.add(day)
+            val role = when {
+                bikeDays.size == 1 -> if (totalDays >= 3) SlotRole.BIKE_QUALITY else SlotRole.BIKE_ENDURANCE
+                i == 0 && totalDays >= 3 -> SlotRole.BIKE_QUALITY
+                i == bikeDays.lastIndex -> if (totalDays >= 4) SlotRole.BIKE_LONG else SlotRole.BIKE_ENDURANCE
+                else -> SlotRole.BIKE_ENDURANCE
+            }
+            slots.add(PlanSlot(day, Sport.BIKE, role))
+        }
+
+        val allowedRun = runDays.toSet()
+        fun placeRun(role: SlotRole, preferred: Int): Boolean {
+            val day = nearestFreeDay(preferred, usedDays, allowedRun) ?: return false
+            usedDays.add(day)
+            slots.add(PlanSlot(day, Sport.RUN, role))
+            return true
+        }
+
+        val runBudget = runDays.size
+        if (runBudget >= 1) placeRun(SlotRole.LONG, profile.longRunDay - 1)
+        if (runBudget >= 2) placeRun(SlotRole.EASY, 0)
+        if (runBudget >= 3) placeRun(SlotRole.HIGH, profile.highIntensityDay - 1)
+
+        var remaining = runBudget - 3
+        if (remaining > 0) {
+            val maxSecondary = when (scheme) {
+                PeriodizationScheme.POLARIZED, PeriodizationScheme.DOUBLE_THRESHOLD -> 1
+                PeriodizationScheme.NORWEGIAN_SINGLES -> 2
+                else -> 0
+            }
+            var placedSecondary = 0
+            if (maxSecondary > 0) {
+                val secondaryPrefs = listOf(
+                    listOf(3, 1, 4, 2, 5, 6, 0),
+                    listOf(5, 4, 6, 2, 3, 1, 0),
+                )
+                while (placedSecondary < maxSecondary && remaining > 0 && placedSecondary < secondaryPrefs.size) {
+                    var placed = false
+                    for (pref in secondaryPrefs[placedSecondary]) {
+                        val day = nearestFreeDay(pref, usedDays, allowedRun) ?: continue
+                        usedDays.add(day)
+                        placedSecondary++
+                        remaining--
+                        slots.add(PlanSlot(day, Sport.RUN, SlotRole.EXTRA, qualitySlot = placedSecondary))
+                        placed = true
+                        break
+                    }
+                    if (!placed) break
+                }
+            }
+            val extraPrefs = listOf(4, 2, 6, 1, 5, 3, 0)
+            var pi = 0
+            while (remaining > 0 && pi < extraPrefs.size) {
+                if (placeRun(SlotRole.EXTRA, extraPrefs[pi])) remaining--
+                pi++
+            }
+        }
+
+        // Силовая — отдельной сессией в выбранный день (в недельном цикле учитывается частота/подводка/разгрузка).
+        slots.add(PlanSlot((profile.strengthDay - 1).coerceIn(0, 6), Sport.STRENGTH, SlotRole.STRENGTH))
         return slots
     }
 

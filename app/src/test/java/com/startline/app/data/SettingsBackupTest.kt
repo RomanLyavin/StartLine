@@ -113,12 +113,14 @@ class SettingsBackupTest {
             periodization = "DOUBLE_THRESHOLD",
             loadWeeksBeforeUnload = 2,
             bikeDaysMask = 0b0100101,
+            runDaysMask = 0b0011010,
             waveAnchorEpochDay = 20_800L,
         )
         val restored = SettingsBackup.importJson(SettingsBackup.exportJson(custom, includeKeys = true))
         assertEquals("DOUBLE_THRESHOLD", restored.periodization)
         assertEquals(2, restored.loadWeeksBeforeUnload)
         assertEquals(0b0100101, restored.bikeDaysMask)
+        assertEquals(0b0011010, restored.runDaysMask)
         assertEquals(20_800L, restored.waveAnchorEpochDay)
         assertEquals(custom.copy(userId = 0), restored)
     }
@@ -129,6 +131,7 @@ class SettingsBackupTest {
         assertEquals("VOLUME_FIRST", restored.periodization)
         assertEquals(3, restored.loadWeeksBeforeUnload)
         assertEquals(0, restored.bikeDaysMask)
+        assertEquals(0, restored.runDaysMask)
         assertEquals(0L, restored.waveAnchorEpochDay)
     }
 

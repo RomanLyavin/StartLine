@@ -59,11 +59,17 @@ fun TrainingScheduleScreen(vm: AppViewModel, onBack: () -> Unit) {
     var periodization by remember(profile) { mutableStateOf(profile.periodization) }
     var loadWeeks by remember(profile) { mutableIntStateOf(profile.loadWeeksBeforeUnload.coerceIn(1, 4)) }
     var bikeMask by remember(profile) { mutableIntStateOf(profile.bikeDaysMask and 0x7F) }
+    var runMask by remember(profile) { mutableIntStateOf(profile.runDaysMask and 0x7F) }
 
     val scheme = PeriodizationScheme.fromKey(periodization)
     val keyDays = listOf(longRunDay, highIntensityDay, strengthDay)
     val hasConflict = keyDays.distinct().size != keyDays.size
     val bikeDays = (0..6).filter { (bikeMask shr it) and 1 == 1 }
+    val runDays = (0..6).filter { (runMask shr it) and 1 == 1 }
+    val explicitRunDays = runMask != 0
+    val bikeDaySet = bikeDays.toSet()
+    val effectiveRunDays = runDays.filter { it !in bikeDaySet }
+    val runOverlapDays = runDays.filter { it in bikeDaySet }
     val maxBike = if (trainingDays == 1) 1 else trainingDays - 1
 
     Column(
@@ -151,12 +157,69 @@ fun TrainingScheduleScreen(vm: AppViewModel, onBack: () -> Unit) {
 
         Spacer(Modifier.height(12.dp))
         CardBox {
+            SectionLabel("Дни беговых тренировок")
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Отметьте конкретные дни недели, когда планируете бегать (понедельник – воскресенье). " +
+                    "На каждом отмеченном дне будет стоять беговая тренировка: длительная, лёгкая или качественная. " +
+                    "Если дни не отмечены, план распределяет бег автоматически по количеству дней в неделю ниже.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                (0..3).forEach { d ->
+                    SelectChip(
+                        Fmt.weekdayShort(d + 1),
+                        (runMask shr d) and 1 == 1,
+                        { runMask = runMask xor (1 shl d) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                (4..6).forEach { d ->
+                    SelectChip(
+                        Fmt.weekdayShort(d + 1),
+                        (runMask shr d) and 1 == 1,
+                        { runMask = runMask xor (1 shl d) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                when {
+                    !explicitRunDays ->
+                        "Дни бега не выбраны — используется авто-распределение по количеству тренировок в неделю."
+                    effectiveRunDays.isEmpty() ->
+                        "Все отмеченные дни бега совпадают с велоднями — бег некуда поставить. Уберите пересечение или измените дни вело."
+                    else -> {
+                        val daysText = effectiveRunDays.joinToString(", ") { Fmt.weekdayShort(it + 1) }
+                        "Бег: $daysText (${effectiveRunDays.size} ${Fmt.plural(effectiveRunDays.size, "день", "дня", "дней")} в неделю)" +
+                            if (runOverlapDays.isNotEmpty()) {
+                                " · пересечение с вело: ${runOverlapDays.joinToString(", ") { Fmt.weekdayShort(it + 1) }} " +
+                                    "(в эти дни будет вело, бег не ставится)"
+                            } else ""
+                    }
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (explicitRunDays && effectiveRunDays.isEmpty()) Orange else MaterialTheme.colorScheme.primary,
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        CardBox {
             SectionLabel("Дни велотренировок")
             Spacer(Modifier.height(4.dp))
             Text(
-                "Отметьте дни, когда тренируетесь на велосипеде. В эти дни план ставит велосессии " +
-                    "(качественная, длинная или аэробная), в остальные — бег и силовая. Если тренировочных " +
-                    "дней два и больше, хотя бы один день остаётся беговым.",
+                if (explicitRunDays) {
+                    "Отметьте дни велосипеда. В эти дни план ставит велосессии (качественная, длинная или аэробная); " +
+                        "бег идёт по отмеченным дням бега. Если день выбран и для бега, и для вело — приоритет у велосипеда."
+                } else {
+                    "Отметьте дни, когда тренируетесь на велосипеде. В эти дни план ставит велосессии " +
+                        "(качественная, длинная или аэробная), в остальные — бег и силовая. Если тренировочных " +
+                        "дней два и больше, хотя бы один день остаётся беговым."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
             )
@@ -184,6 +247,13 @@ fun TrainingScheduleScreen(vm: AppViewModel, onBack: () -> Unit) {
             Text(
                 when {
                     bikeDays.isEmpty() -> "Велосипедных дней нет — план только с бегом и силовой."
+                    explicitRunDays -> {
+                        val daysText = bikeDays.joinToString(", ") { Fmt.weekdayShort(it + 1) }
+                        "Вело: $daysText (${bikeDays.size} ${Fmt.plural(bikeDays.size, "день", "дня", "дней")} в неделю)" +
+                            if (runOverlapDays.isNotEmpty()) {
+                                " · пересечение с бегом: ${runOverlapDays.joinToString(", ") { Fmt.weekdayShort(it + 1) }}"
+                            } else ""
+                    }
                     else -> {
                         val used = minOf(bikeDays.size, maxBike)
                         val daysText = bikeDays.take(used).joinToString(", ") { Fmt.weekdayShort(it + 1) }
@@ -194,44 +264,65 @@ fun TrainingScheduleScreen(vm: AppViewModel, onBack: () -> Unit) {
                     }
                 },
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary,
+                color = if (explicitRunDays && runOverlapDays.isNotEmpty()) Orange else MaterialTheme.colorScheme.primary,
             )
         }
 
         Spacer(Modifier.height(12.dp))
-        CardBox {
-            SectionLabel("Дней в неделю")
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "Сколько тренировок планировать каждую неделю (включая велосипедные и силовую). " +
-                    "Ключевые занятия — интервалы, длительная и силовая — остаются в плане первыми.",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                (1..4).forEach { day ->
-                    SelectChip(day.toString(), trainingDays == day, { trainingDays = day })
+        if (!explicitRunDays) {
+            CardBox {
+                SectionLabel("Дней в неделю")
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Сколько тренировок планировать каждую неделю (включая велосипедные и силовую). " +
+                        "Ключевые занятия — интервалы, длительная и силовая — остаются в плане первыми. " +
+                        "Используется, пока не отмечены конкретные дни бега.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    (1..4).forEach { day ->
+                        SelectChip(day.toString(), trainingDays == day, { trainingDays = day })
+                    }
                 }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                (5..7).forEach { day ->
-                    SelectChip(day.toString(), trainingDays == day, { trainingDays = day })
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    (5..7).forEach { day ->
+                        SelectChip(day.toString(), trainingDays == day, { trainingDays = day })
+                    }
                 }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Выбрано: $trainingDays ${Fmt.plural(trainingDays, "день", "дня", "дней")} в неделю",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "Выбрано: $trainingDays ${Fmt.plural(trainingDays, "день", "дня", "дней")} в неделю",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
+        } else {
+            CardBox {
+                SectionLabel("Расписание по дням")
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Дни бега заданы явно: ${if (effectiveRunDays.isEmpty()) "—" else effectiveRunDays.joinToString(", ") { Fmt.weekdayShort(it + 1) }}. " +
+                        "Количество беговых тренировок определяется отмеченными днями; параметр «дней в неделю» " +
+                        "не используется, пока отмечен хотя бы один день бега. Силовая ставится отдельной " +
+                        "тренировкой в выбранный день (может совпасть с бегом или вело).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+            }
         }
 
         Spacer(Modifier.height(12.dp))
         DayPicker(
             title = "Длительная тренировка",
-            hint = "Длинная пробежка или велотренировка в аэробной зоне (ставится на свободный от вело день).",
+            hint = if (explicitRunDays) {
+                "Предпочтительный день длительной пробежки; если он не выбран среди дней бега или занят вело, " +
+                    "занятие сдвинется на ближайший выбранный день бега."
+            } else {
+                "Длинная пробежка или велотренировка в аэробной зоне (ставится на свободный от вело день)."
+            },
             selected = longRunDay,
             onSelect = { longRunDay = it },
         )
@@ -239,7 +330,11 @@ fun TrainingScheduleScreen(vm: AppViewModel, onBack: () -> Unit) {
         Spacer(Modifier.height(12.dp))
         DayPicker(
             title = "Высокоинтенсивная (интервалы)",
-            hint = "Пороговая работа, VO2max или темповый бег.",
+            hint = if (explicitRunDays) {
+                "Пороговая работа, VO2max или темповый бег; при явных днях бега сдвигается на ближайший выбранный день бега."
+            } else {
+                "Пороговая работа, VO2max или темповый бег."
+            },
             selected = highIntensityDay,
             onSelect = { highIntensityDay = it },
         )
@@ -303,10 +398,12 @@ fun TrainingScheduleScreen(vm: AppViewModel, onBack: () -> Unit) {
                         periodization = periodization,
                         loadWeeksBeforeUnload = loadWeeks,
                         bikeDaysMask = bikeMask,
+                        runDaysMask = runMask,
                     ),
                 )
                 onBack()
             },
+            enabled = !(explicitRunDays && effectiveRunDays.isEmpty()),
         )
         Spacer(Modifier.height(8.dp))
         Text(

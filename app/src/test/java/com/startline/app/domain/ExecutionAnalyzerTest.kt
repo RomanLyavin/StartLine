@@ -151,6 +151,18 @@ class ExecutionAnalyzerTest {
     }
 
     @Test
+    fun handledMissedWorkoutsAreSkipped() {
+        val newer = quality(date = today.minusDays(2), title = "Новая").copy(id = 10)
+        val older = quality(date = today.minusDays(5), title = "Старая").copy(id = 11)
+        val missed = ExecutionAnalyzer.latestMissed(listOf(newer, older), emptyList(), today, setOf(10L))
+        assertNotNull(missed)
+        assertEquals(11L, missed!!.id)
+        assertNull(
+            ExecutionAnalyzer.latestMissed(listOf(newer, older), emptyList(), today, setOf(10L, 11L))
+        )
+    }
+
+    @Test
     fun feedbackJsonRoundTrip() {
         val fb = ExecutionFeedback(
             needsAdjustment = true, kind = "partial", lastTitle = "Интервалы «тест»",
