@@ -41,7 +41,19 @@ class IntervalSessionsTest {
         intervals = intervals,
     )
 
-    private val interval = ActivityIntervals(reps = 5, repSec = 360, paceSec = 250.0, avgHr = 168)
+    private val interval = ActivityIntervals(
+        reps = 5, repSec = 360, paceSec = 250.0, avgHr = 168,
+        warmupSec = 600, cooldownSec = 600, restCount = 4, restSec = 480, structured = true,
+    )
+
+    @Test
+    fun intervalNamesAreRecognizedSeparatelyFromSteadyRuns() {
+        assertTrue(IntervalSessions.looksLikeIntervals(run("Интервалы МПК 7х3'")))
+        assertTrue(IntervalSessions.looksLikeIntervals(run("4х2' активно (до ПАНО)")))
+        assertTrue(IntervalSessions.looksLikeIntervals(run("Отрезки 5×1000")))
+        assertFalse(IntervalSessions.looksLikeIntervals(run("Легко (74% макс, 64% резерва)")))
+        assertFalse(IntervalSessions.looksLikeIntervals(run("Длит. горки легко")))
+    }
 
     @Test
     fun fetchesStructuredAndHardRunsButNotRacesOrShortRuns() {
@@ -50,6 +62,22 @@ class IntervalSessionsTest {
         assertTrue(IntervalSessions.hasSessionMarker(run("4х2' активно (до ПАНО)")))
         assertFalse(IntervalSessions.shouldFetchIntervals(run("Интервалы 5х6'", isRace = true)))
         assertFalse(IntervalSessions.shouldFetchIntervals(run("Обычная пробежка", rpe = 5)))
+    }
+
+    @Test
+    fun manuallyIncludedRunIsFetchedEvenWithoutMarkersOrHighRpe() {
+        val ordinary = run("Обычная пробежка", rpe = 4)
+        assertFalse(IntervalSessions.shouldFetchIntervals(ordinary))
+        assertTrue(IntervalSessions.shouldFetchIntervals(ordinary.copy(includeInCalc = true)))
+    }
+
+    @Test
+    fun unstructuredIntervalsAreNotThresholdLike() {
+        assertFalse(
+            IntervalSessions.isThresholdLike(
+                run("Пороговая работа 5×6", rpe = 5, intervals = interval.copy(structured = false))
+            )
+        )
     }
 
     @Test

@@ -30,9 +30,11 @@ import com.startline.app.domain.AthleteModel
 import com.startline.app.domain.AthleteModelBuilder
 import com.startline.app.domain.FatigueEngine
 import com.startline.app.domain.FatigueState
+import com.startline.app.domain.IntervalSessions
 import com.startline.app.domain.PeriodizationScheme
 import com.startline.app.domain.TaperEngine
 import com.startline.app.domain.ThresholdEstimate
+import com.startline.app.domain.WorkoutDetails
 import com.startline.app.domain.TaperPlan
 import com.startline.app.sync.SyncWorker
 import com.startline.app.update.ApkVerifier
@@ -1064,6 +1066,54 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 message = e.message ?: "Не удалось изменить отметку гонки"
+            }
+        }
+    }
+
+    /**
+     * Галочка «Учитывать в расчётах»: при включении сразу загружает отрезки активности
+     * из intervals.icu и сохраняет глубокий разбор (ровный бег / явные интервалы).
+     */
+    fun setIncludeInCalc(activityId: String, include: Boolean) {
+        val u = user ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repo.setIncludeInCalc(u.id, activityId, include)
+                if (!include) {
+                    loadAllInternal(u)
+                    message = "Тренировка исключена из расчёта порогов"
+                    return@launch
+                }
+                var analysisError: String? = null
+                val summary = try {
+                    repo.refreshActivityAnalysis(u.id, activityId)
+                } catch (e: Exception) {
+                    analysisError = e.message
+                    repo.logError("intervals-analysis", e.message ?: "analysis error")
+                    null
+                }
+                loadAllInternal(u)
+                val activity = repo.activity(u.id, activityId)
+                val looksIntervals = activity?.let { IntervalSessions.looksLikeIntervals(it) } == true
+                message = when {
+                    summary?.structured == true -> {
+                        val rest = if (summary.restCount > 0) {
+                            ", отдых ${summary.restCount}×${WorkoutDetails.durationLabel(summary.restSec)}"
+                        } else {
+                            ""
+                        }
+                        "Включено в расчёты: интервалы ${summary.reps}×${WorkoutDetails.durationLabel(summary.repSec)}$rest — по рабочим отрезкам и RPE"
+                    }
+                    looksIntervals ->
+                        "Тренировка включена, но intervals.icu не вернул рабочие отрезки" +
+                            (analysisError?.let { " ($it)" } ?: "") +
+                            " — в расчёте порогов не участвует"
+                    analysisError != null && summary == null ->
+                        "Тренировка включена в расчёты, но разбор не загрузился ($analysisError) — пока как ровный бег"
+                    else -> "Тренировка включена в расчёты как ровный бег (как гонка)"
+                }
+            } catch (e: Exception) {
+                message = e.message ?: "Не удалось изменить участие в расчётах"
             }
         }
     }

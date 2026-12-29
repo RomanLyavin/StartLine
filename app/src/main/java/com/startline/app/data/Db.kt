@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.time.LocalDate
 
-class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 7) {
+class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 9) {
 
     init {
         // WAL: чтение не блокируется записью во время синхронизации и пересборки плана.
@@ -112,6 +112,22 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 7) 
                 pace_sec REAL,
                 avg_hr INTEGER,
                 label TEXT NOT NULL DEFAULT '',
+                warmup_sec INTEGER NOT NULL DEFAULT 0,
+                cooldown_sec INTEGER NOT NULL DEFAULT 0,
+                rest_count INTEGER NOT NULL DEFAULT 0,
+                rest_sec INTEGER NOT NULL DEFAULT 0,
+                structured INTEGER NOT NULL DEFAULT 0,
+                analysis_version INTEGER NOT NULL DEFAULT 2,
+                PRIMARY KEY(user_id, activity_id)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE calc_overrides(
+                user_id INTEGER NOT NULL,
+                activity_id TEXT NOT NULL,
+                included INTEGER NOT NULL,
                 PRIMARY KEY(user_id, activity_id)
             )
             """.trimIndent()
@@ -298,6 +314,27 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 7) 
                 """.trimIndent()
             )
         }
+        if (oldVersion < 8) {
+            db.execSQL("ALTER TABLE activity_intervals ADD COLUMN warmup_sec INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE activity_intervals ADD COLUMN cooldown_sec INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE activity_intervals ADD COLUMN rest_count INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE activity_intervals ADD COLUMN rest_sec INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE activity_intervals ADD COLUMN structured INTEGER NOT NULL DEFAULT 0")
+            db.execSQL(
+                """
+                CREATE TABLE calc_overrides(
+                    user_id INTEGER NOT NULL,
+                    activity_id TEXT NOT NULL,
+                    included INTEGER NOT NULL,
+                    PRIMARY KEY(user_id, activity_id)
+                )
+                """.trimIndent()
+            )
+        }
+        if (oldVersion < 9) {
+            // Версия разбора: старые сводки (v1) перезагружаются при следующей синхронизации.
+            db.execSQL("ALTER TABLE activity_intervals ADD COLUMN analysis_version INTEGER NOT NULL DEFAULT 1")
+        }
     }
 
     // ---------- users ----------
@@ -477,13 +514,14 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 7) 
         val where = if (sport == null) "user_id = ?" else "user_id = ? AND sport = ?"
         val args = if (sport == null) arrayOf(userId.toString()) else arrayOf(userId.toString(), sport.key)
         val overrides = raceOverrides(userId)
+        val calc = calcOverrides(userId)
         val intervals = activityIntervals(userId)
         val result = ArrayList<Activity>()
         readableDatabase.query(
             "activities", activityColumns, where, args, null, null, "date DESC, start_epoch DESC", limit.toString()
         ).use { c ->
             while (c.moveToNext()) {
-                readActivity(c, userId, overrides, intervals)?.let { result.add(it) }
+                readActivity(c, userId, overrides, calc, intervals)?.let { result.add(it) }
             }
         }
         return result
@@ -497,7 +535,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 7) 
             null, null, null, "1"
         ).use { c ->
             if (!c.moveToFirst()) return null
-            return readActivity(c, userId, raceOverrides(userId), intervals)
+            return readActivity(c, userId, raceOverrides(userId), calcOverrides(userId), intervals)
         }
     }
 
@@ -505,6 +543,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 7) 
         c: android.database.Cursor,
         userId: Long,
         overrides: Map<String, Boolean>,
+        calcOverrides: Map<String, Boolean>,
         intervals: Map<String, ActivityIntervals>,
     ): Activity? {
         val id = c.getString(0) ?: return null
@@ -534,6 +573,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 7) 
             source = c.getString(21) ?: "intervals",
             rpe = if (c.isNull(22)) null else c.getInt(22),
             intervals = intervals[id],
+            includeInCalc = calcOverrides[id] ?: false,
         )
     }
 
@@ -543,7 +583,11 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 7) 
         val where = if (activityId == null) "user_id = ?" else "user_id = ? AND activity_id = ?"
         val args = if (activityId == null) arrayOf(userId.toString()) else arrayOf(userId.toString(), activityId)
         readableDatabase.query(
-            "activity_intervals", arrayOf("activity_id", "reps", "rep_sec", "pace_sec", "avg_hr", "label"),
+            "activity_intervals",
+            arrayOf(
+                "activity_id", "reps", "rep_sec", "pace_sec", "avg_hr", "label",
+                "warmup_sec", "cooldown_sec", "rest_count", "rest_sec", "structured", "analysis_version",
+            ),
             where, args, null, null, null
         ).use { c ->
             while (c.moveToNext()) {
@@ -554,6 +598,12 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 7) 
                     paceSec = if (c.isNull(3)) null else c.getDouble(3),
                     avgHr = if (c.isNull(4)) null else c.getInt(4),
                     label = c.getString(5) ?: "",
+                    warmupSec = c.getInt(6),
+                    cooldownSec = c.getInt(7),
+                    restCount = c.getInt(8),
+                    restSec = c.getInt(9),
+                    structured = c.getInt(10) == 1,
+                    analysisVersion = c.getInt(11),
                 )
             }
         }
@@ -574,6 +624,12 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 7) 
                     put("pace_sec", value.paceSec)
                     put("avg_hr", value.avgHr)
                     put("label", value.label)
+                    put("warmup_sec", value.warmupSec)
+                    put("cooldown_sec", value.cooldownSec)
+                    put("rest_count", value.restCount)
+                    put("rest_sec", value.restSec)
+                    put("structured", if (value.structured) 1 else 0)
+                    put("analysis_version", 2)
                 }
                 db.insertWithOnConflict("activity_intervals", null, values, SQLiteDatabase.CONFLICT_REPLACE)
             }
@@ -581,6 +637,34 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 7) 
         } finally {
             db.endTransaction()
         }
+    }
+
+    private fun calcOverrides(userId: Long): Map<String, Boolean> {
+        val map = HashMap<String, Boolean>()
+        readableDatabase.query(
+            "calc_overrides", arrayOf("activity_id", "included"), "user_id = ?", arrayOf(userId.toString()),
+            null, null, null
+        ).use { c ->
+            while (c.moveToNext()) map[c.getString(0)] = c.getInt(1) == 1
+        }
+        return map
+    }
+
+    /** Ручная галочка «Учитывать в расчётах» (глубокий разбор тренировки). */
+    fun setCalcOverride(userId: Long, activityId: String, included: Boolean) {
+        if (!included) {
+            writableDatabase.delete(
+                "calc_overrides", "user_id = ? AND activity_id = ?",
+                arrayOf(userId.toString(), activityId),
+            )
+            return
+        }
+        val values = ContentValues().apply {
+            put("user_id", userId)
+            put("activity_id", activityId)
+            put("included", 1)
+        }
+        writableDatabase.insertWithOnConflict("calc_overrides", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     /** Для тестов и миграций: версия схемы БД. */
@@ -614,6 +698,48 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 7) 
                 "race_overrides", null, values, SQLiteDatabase.CONFLICT_REPLACE
             )
         }
+    }
+
+    /**
+     * Убирает локальные дубли активностей intervals.icu, у которых то же время старта
+     * (start_epoch), что у актуальной активности из свежего ответа API, но другой id.
+     * Так после объединения/переименования тренировки на intervals.icu (например, UPLOAD
+     * вместо старого HUAWEI-дубля «Morning Бег») в списке остаётся только актуальная запись.
+     * Активности без пары по времени старта не удаляются: API может скрывать валидные
+     * HUAWEI-тренировки за STRAVA-заглушкой, которую клиент не сохраняет.
+     */
+    fun deleteDuplicateIntervalsActivities(userId: Long, fetched: List<Activity>): Int {
+        if (fetched.isEmpty()) return 0
+        val keepIds = fetched.map { it.id }.toSet()
+        val fetchedStarts = fetched.filter { it.startEpoch > 0L }.map { it.startEpoch }.toSet()
+        if (fetchedStarts.isEmpty()) return 0
+        val db = writableDatabase
+        val stale = ArrayList<String>()
+        db.query(
+            "activities", arrayOf("id", "start_epoch"),
+            "user_id = ? AND source = 'intervals'",
+            arrayOf(userId.toString()), null, null, null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0) ?: continue
+                val start = if (c.isNull(1)) 0L else c.getLong(1)
+                if (id !in keepIds && start in fetchedStarts) stale.add(id)
+            }
+        }
+        if (stale.isEmpty()) return 0
+        db.beginTransaction()
+        try {
+            for (id in stale) {
+                db.delete("activities", "user_id = ? AND id = ?", arrayOf(userId.toString(), id))
+                db.delete("activity_intervals", "user_id = ? AND activity_id = ?", arrayOf(userId.toString(), id))
+                db.delete("race_overrides", "user_id = ? AND activity_id = ?", arrayOf(userId.toString(), id))
+                db.delete("calc_overrides", "user_id = ? AND activity_id = ?", arrayOf(userId.toString(), id))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return stale.size
     }
 
     fun countActivities(userId: Long): Int {

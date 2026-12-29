@@ -117,9 +117,10 @@ fun ModelScreen(vm: AppViewModel, onOpenProfile: () -> Unit) {
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Учтено: гонок ${estimate.raceCount}, пороговых интервальных тренировок ${estimate.intervalCount}. " +
-                        "Свежие результаты весят больше; гонки пересчитываются к порогу по дистанции, " +
-                        "интервалы — по отрезкам, RPE и пометке «до ПАНО».",
+                    "Учтено: гонок ${estimate.raceCount}, включённых интервальных тренировок ${estimate.intervalCount}, " +
+                        "включённых ровных ${estimate.includedCount}. Свежие результаты весят больше; " +
+                        "гонки пересчитываются к порогу по дистанции, интервалы — по рабочим отрезкам " +
+                        "и RPE; ровный бег из галочки «Учитывать в расчётах» идёт как гонка с весом по RPE.",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
                 )

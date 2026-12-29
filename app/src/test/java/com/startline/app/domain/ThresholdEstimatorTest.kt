@@ -23,6 +23,7 @@ class ThresholdEstimatorTest {
         rpe: Int? = null,
         isRace: Boolean = false,
         intervals: ActivityIntervals? = null,
+        includeInCalc: Boolean = false,
     ) = Activity(
         id = "id-$name-${date.toEpochDay()}",
         userId = 1,
@@ -47,6 +48,7 @@ class ThresholdEstimatorTest {
         isRace = isRace,
         rpe = rpe,
         intervals = intervals,
+        includeInCalc = includeInCalc,
     )
 
     @Test
@@ -85,7 +87,11 @@ class ThresholdEstimatorTest {
             movingSec = 3000,
             avgHr = 135,
             rpe = 5,
-            intervals = ActivityIntervals(reps = 5, repSec = 360, paceSec = 250.0, avgHr = 167, label = "1"),
+            includeInCalc = true,
+            intervals = ActivityIntervals(
+                reps = 5, repSec = 360, paceSec = 250.0, avgHr = 167, label = "1",
+                warmupSec = 600, cooldownSec = 600, restCount = 4, restSec = 480, structured = true,
+            ),
         )
         val estimate = ThresholdEstimator.estimate(listOf(quality), today)
         assertEquals(250, estimate.paceSec) // 4:10 /км
@@ -106,7 +112,11 @@ class ThresholdEstimatorTest {
             distanceKm = 7.0,
             movingSec = 2400,
             rpe = 5,
-            intervals = ActivityIntervals(reps = 4, repSec = 120, paceSec = 255.0, avgHr = 165),
+            includeInCalc = true,
+            intervals = ActivityIntervals(
+                reps = 4, repSec = 120, paceSec = 255.0, avgHr = 165,
+                warmupSec = 600, cooldownSec = 600, restCount = 3, restSec = 360, structured = true,
+            ),
         )
         val estimate = ThresholdEstimator.estimate(listOf(quality), today)
         // «до ПАНО» — чуть медленнее порога, значит порог примерно на 4 с/км быстрее.
@@ -120,16 +130,16 @@ class ThresholdEstimatorTest {
         val list = listOf(
             run(
                 "Интервалы МПК 7х3'", today.minusDays(4), 9.5, 3858, avgHr = 128, rpe = 8,
-                intervals = ActivityIntervals(7, 180, 225.0, 172),
+                intervals = ActivityIntervals(7, 180, 225.0, 172, structured = true, restCount = 6, restSec = 360),
             ),
             run(
                 "Интервалы выше ПАНО 10х2'", today.minusDays(6), 9.3, 2672, avgHr = 151, rpe = 7,
-                intervals = ActivityIntervals(10, 120, 240.0, 168),
+                intervals = ActivityIntervals(10, 120, 240.0, 168, structured = true, restCount = 9, restSec = 1080),
             ),
             // «Активно (до ПАНО)» с RPE 4 — ещё не пороговая работа, в расчёт не идёт.
             run(
                 "4х2' активно (до ПАНО)", today.minusDays(3), 7.2, 2296, avgHr = 147, rpe = 4,
-                intervals = ActivityIntervals(4, 121, 328.7, 159),
+                intervals = ActivityIntervals(4, 121, 328.7, 159, structured = true, restCount = 3, restSec = 360),
             ),
             // Медленный «виртуальный забег» и слишком короткий старт не годятся как основание.
             run("Evening Вирт. забег", today.minusDays(20), 4.86, 2594, avgHr = 122, isRace = true),
@@ -151,7 +161,8 @@ class ThresholdEstimatorTest {
         val oldRace = run("Старая гонка 10 км", today.minusDays(200), 10.0, 2400, avgHr = 170, isRace = true)
         val freshQuality = run(
             "Пороговая работа 5×6", today.minusDays(4), 9.0, 3000, avgHr = 135, rpe = 5,
-            intervals = ActivityIntervals(5, 360, 260.0, 168),
+            includeInCalc = true,
+            intervals = ActivityIntervals(5, 360, 260.0, 168, structured = true, restCount = 4, restSec = 480),
         )
         val estimate = ThresholdEstimator.estimate(listOf(oldRace, freshQuality), today)
         assertEquals(1, estimate.raceCount)
@@ -193,10 +204,154 @@ class ThresholdEstimatorTest {
     }
 
     @Test
+    fun marathonRaceContributesPaceButNotHr() {
+        // Московский марафон 2026: 42.4 км за 3:24:38, средний пульс 152, sub_type=RACE/race=true.
+        val marathon = run(
+            name = "Московский марафон 2026",
+            date = today.minusDays(93),
+            distanceKm = 42.407,
+            movingSec = 12278,
+            avgHr = 152,
+            rpe = 8,
+            isRace = true,
+        )
+        val estimate = ThresholdEstimator.estimate(listOf(marathon), today)
+        assertEquals(1, estimate.raceCount)
+        assertNotNull(estimate.paceSec)
+        assertTrue(estimate.paceSec!! in 265..275) // ~4:29/км
+        assertEquals(null, estimate.lthrRun) // пульс марафона (> 2 ч) не используем для ПАНО
+        assertEquals(null, estimate.hrSummary)
+        assertTrue(estimate.paceSummary!!.contains("на основании гонки"))
+    }
+
+    @Test
     fun noDataGivesEmptyEstimate() {
         val estimate = ThresholdEstimator.estimate(emptyList(), today)
         assertFalse(estimate.hasData)
         assertEquals(null, estimate.paceSummary)
         assertEquals(null, estimate.hrSummary)
+        assertEquals(0, estimate.includedCount)
+    }
+
+    @Test
+    fun manuallyIncludedSteadyRunCountsAsRace() {
+        // Парковый 5 км за 20:50 (4:10/км), RPE 8 — ровный бег без интервалов.
+        val steady = run(
+            name = "Parkrun темп",
+            date = today.minusDays(4),
+            distanceKm = 5.0,
+            movingSec = 1250,
+            avgHr = 176,
+            rpe = 8,
+            includeInCalc = true,
+        )
+        val estimate = ThresholdEstimator.estimate(listOf(steady), today)
+        assertEquals(265, estimate.paceSec) // 4:10 × 1.055 = 4:23.75 → 4:25
+        assertEquals(170, estimate.lthrRun) // 20.8 мин → пульс гонки − 6
+        assertEquals(1, estimate.includedCount)
+        assertEquals(0, estimate.raceCount)
+        assertEquals(0, estimate.intervalCount)
+        assertTrue(
+            estimate.paceSummary!!.contains("на основании учтённой тренировки «Parkrun темп» 25.12.2026")
+        )
+    }
+
+    @Test
+    fun manuallyIncludedEasySteadyRunHasLowWeightAndNoHr() {
+        // Реальный кейс i228034523: 5.3 км за 32:13 (6:05/км), RPE 4, средний пульс 140.
+        val easy = run(
+            name = "Легко (74% макс, 64% резерва)",
+            date = today,
+            distanceKm = 5.301,
+            movingSec = 1933,
+            avgHr = 140,
+            rpe = 4,
+            includeInCalc = true,
+        )
+        val alone = ThresholdEstimator.estimate(listOf(easy), today)
+        assertEquals(1, alone.includedCount)
+        assertNotNull(alone.paceSec)
+        assertTrue(alone.paceSec!! in 375..390)
+        // Лёгкий ровный бег с RPE 4 не должен подменять пульс ПАНО.
+        assertEquals(null, alone.lthrRun)
+        assertEquals(null, alone.hrSummary)
+
+        // При наличии настоящей гонки основание остаётся гонкой, а лёгкий бег почти не тянет темп.
+        val race = run(
+            name = "Гонка 10 км", date = LocalDate.of(2026, 11, 20), distanceKm = 10.0,
+            movingSec = 2500, avgHr = 170, isRace = true,
+        )
+        val combined = ThresholdEstimator.estimate(listOf(race, easy), today)
+        assertEquals("гонки 20.11.2026", combined.paceBasis)
+        assertEquals(1, combined.includedCount)
+        // Лёгкий бег RPE 4 имеет минимальный вес и почти не сдвигает порог от гонки (4:15).
+        assertTrue(combined.paceSec!! in 255..260)
+        assertEquals(168, combined.lthrRun)
+    }
+
+    @Test
+    fun manuallyIncludedIntervalSessionUsesWorkIntervalsAndRpe8() {
+        val intervals = ActivityIntervals(
+            reps = 7, repSec = 180, paceSec = 225.0, avgHr = 172,
+            warmupSec = 900, cooldownSec = 600, restCount = 6, restSec = 360, structured = true,
+        )
+        val activity = run(
+            name = "Интервалы МПК 7х3'", date = today.minusDays(2), distanceKm = 9.49, movingSec = 3858,
+            avgHr = 128, rpe = 8, intervals = intervals, includeInCalc = true,
+        )
+        val estimate = ThresholdEstimator.estimate(listOf(activity), today)
+        // RPE 8 → рабочий темп 3:45 + 15 с/км = 4:00; пульс 172 + 1 (отрезок 3 мин) − 2 (RPE 8) = 171.
+        assertEquals(240, estimate.paceSec)
+        assertEquals(171, estimate.lthrRun)
+        assertEquals(1, estimate.intervalCount)
+        assertEquals(0, estimate.includedCount)
+        assertTrue(estimate.paceSummary!!.contains("на основании интервальной тренировки"))
+    }
+
+    @Test
+    fun manuallyIncludedThresholdIntervalsRpe5UseWorkPaceDirectly() {
+        val intervals = ActivityIntervals(
+            reps = 5, repSec = 360, paceSec = 250.0, avgHr = 168,
+            warmupSec = 900, cooldownSec = 600, restCount = 4, restSec = 480, structured = true,
+        )
+        val activity = run(
+            name = "Пороговая работа 5×6", date = today.minusDays(3), distanceKm = 9.0, movingSec = 3000,
+            avgHr = 135, rpe = 5, intervals = intervals, includeInCalc = true,
+        )
+        val estimate = ThresholdEstimator.estimate(listOf(activity), today)
+        assertEquals(250, estimate.paceSec)
+        assertEquals(168, estimate.lthrRun)
+        assertEquals(1, estimate.intervalCount)
+        assertEquals(0, estimate.includedCount)
+    }
+
+    @Test
+    fun includedIntervalNamedWorkoutWithoutSegmentsIsNotCountedAsSteadyRace() {
+        // i226482522: по названию интервалы, но intervals.icu не отдал рабочие отрезки —
+        // нельзя считать общий темп 6:40/км «гонкой».
+        val intervalNamed = run(
+            name = "Интервалы МПК 7х3'", date = today.minusDays(2), distanceKm = 9.49, movingSec = 3858,
+            avgHr = 128, rpe = 8, includeInCalc = true,
+            intervals = ActivityIntervals(0, 0, null, null, structured = false),
+        )
+        val estimate = ThresholdEstimator.estimate(listOf(intervalNamed), today)
+        assertFalse(estimate.hasData)
+        assertEquals(0, estimate.includedCount)
+        assertEquals(0, estimate.intervalCount)
+
+        val plainSteady = run(
+            name = "Легко (74% макс, 64% резерва)", date = today, distanceKm = 5.301, movingSec = 1933,
+            avgHr = 140, rpe = 4, includeInCalc = true,
+        )
+        assertTrue(ThresholdEstimator.estimate(listOf(plainSteady), today).hasData)
+    }
+
+    @Test
+    fun includedIntervalRpeOffsetsMonotonic() {
+        assertTrue(ThresholdEstimator.includedIntervalPaceOffset(4) < ThresholdEstimator.includedIntervalPaceOffset(5))
+        assertEquals(0.0, ThresholdEstimator.includedIntervalPaceOffset(5), 1e-9)
+        assertTrue(ThresholdEstimator.includedIntervalPaceOffset(7) > 0.0)
+        assertTrue(ThresholdEstimator.includedIntervalPaceOffset(10) > ThresholdEstimator.includedIntervalPaceOffset(8))
+        assertEquals(8.0, ThresholdEstimator.includedIntervalPaceOffset(null), 1e-9)
     }
 }

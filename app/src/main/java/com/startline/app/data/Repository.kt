@@ -272,6 +272,26 @@ class Repository(context: Context) {
         db.setRaceOverride(userId, activityId, isRace)
     }
 
+    /** Ручная галочка «Учитывать в расчётах» (глубокий разбор тренировки для порогов). */
+    fun setIncludeInCalc(userId: Long, activityId: String, include: Boolean) {
+        db.setCalcOverride(userId, activityId, include)
+    }
+
+    /**
+     * Принудительно загружает отрезки активности из intervals.icu и сохраняет разбор
+     * (нужно при установке галочки «Учитывать в расчётах», даже если сводка уже была).
+     */
+    suspend fun refreshActivityAnalysis(userId: Long, activityId: String): ActivityIntervals {
+        val profile = profile(userId)
+        if (profile.intervalsKey.isBlank()) {
+            throw IllegalStateException("Укажите API-ключ intervals.icu в профиле")
+        }
+        val client = IntervalsClient(profile.intervalsKey, profile.intervalsId.ifBlank { "0" })
+        val summary = withContext(Dispatchers.IO) { client.fetchActivityIntervals(activityId) }
+        db.saveActivityIntervals(userId, mapOf(activityId to summary))
+        return summary
+    }
+
     // ---------- sync ----------
 
     suspend fun sync(userId: Long): SyncResult = syncMutex.withLock {
@@ -297,6 +317,7 @@ class Repository(context: Context) {
             val wellness = wellnessTask.await()
 
             db.upsertActivities(activities)
+            db.deleteDuplicateIntervalsActivities(userId, activities)
             db.upsertWellness(wellness, userId)
             fetchAndStoreIntervals(client, userId, today)
             val watchCount = syncWatchActivities(userId, profile, today)
@@ -337,6 +358,7 @@ class Repository(context: Context) {
             val wellness = wellnessTask.await()
 
             db.upsertActivities(activities)
+            db.deleteDuplicateIntervalsActivities(userId, activities)
             db.upsertWellness(wellness, userId)
             fetchAndStoreIntervals(client, userId, LocalDate.now())
 
@@ -361,16 +383,21 @@ class Repository(context: Context) {
      */
     private suspend fun fetchAndStoreIntervals(client: IntervalsClient, userId: Long, today: LocalDate) =
         withContext(Dispatchers.IO) {
-            val existing = db.activityIntervals(userId).keys
+            val existing = db.activityIntervals(userId)
             val candidates = db.activities(userId, Sport.RUN, 400)
                 .asSequence()
-                .filter {
-                    IntervalSessions.shouldFetchIntervals(it) &&
-                        it.id !in existing &&
-                        !it.date.isBefore(today.minusDays(180))
+                .filter { a ->
+                    val stored = existing[a.id]
+                    val needsAnalysis = stored == null || stored.analysisVersion < 2
+                    needsAnalysis && (
+                        a.includeInCalc ||
+                            (IntervalSessions.shouldFetchIntervals(a) &&
+                                !a.date.isBefore(today.minusDays(180)))
+                        )
                 }
                 .sortedWith(
-                    compareByDescending<Activity> { IntervalSessions.hasSessionMarker(it) }
+                    compareByDescending<Activity> { it.includeInCalc }
+                        .thenByDescending { IntervalSessions.hasSessionMarker(it) }
                         .thenByDescending { it.date }
                 )
                 .take(12)

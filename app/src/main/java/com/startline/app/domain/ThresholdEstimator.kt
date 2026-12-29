@@ -23,6 +23,8 @@ data class ThresholdEstimate(
     val hrSummary: String? = null,
     val raceCount: Int = 0,
     val intervalCount: Int = 0,
+    /** Ровные тренировки, вручную включённые галочкой «Учитывать в расчётах» (как гонки). */
+    val includedCount: Int = 0,
 ) {
     val hasData: Boolean get() = paceSec != null || lthrRun != null
 }
@@ -31,14 +33,17 @@ data class ThresholdEstimate(
  * Расчёт текущих порогов бега (темп и пульс ПАНО) без сети, по уже загруженным данным:
  *  - гонки (отметка «гонка»): темп пересчитывается к порогу по дистанции
  *    (5 км ×1.055, 10 км ×1.015, полумарафон ×0.975, марафон ×0.93), пульс — по длительности;
- *  - пороговые интервалы (отрезки из intervals.icu + RPE/название): темп и пульс рабочих
- *    отрезков с поправкой на RPE и оговорки «до ПАНО»;
+ *  - вручную включённые тренировки (галочка «Учитывать в расчётах»): ровный бег считается
+ *    как гонка (вес зависит от RPE; при низком RPE пульс не искажает ПАНО), а явные
+ *    интервалы разбираются по рабочим отрезкам с поправкой и весом по RPE;
  *  - свежие результаты весят больше (затухание ∝ exp(−возраст/120 дней)),
  *    итог — взвешенное среднее; в основании указывается самый весомый источник и его дата.
+ * Автоматически учитываются только гонки (включая подтип RACE); остальные тренировки —
+ * после галочки «Учитывать в расчётах».
  */
 object ThresholdEstimator {
 
-    private enum class Kind { RACE, INTERVAL }
+    private enum class Kind { RACE, INTERVAL, INCLUDED_RUN }
 
     private data class Candidate(
         val kind: Kind,
@@ -53,6 +58,7 @@ object ThresholdEstimator {
         val candidates = ArrayList<Candidate>()
         var raceCount = 0
         var intervalCount = 0
+        var includedCount = 0
 
         for (a in activities) {
             if (a.sport != Sport.RUN || a.date.isAfter(today)) continue
@@ -60,22 +66,34 @@ object ThresholdEstimator {
             val recency = exp(-age / 120.0).coerceAtLeast(0.08)
 
             if (a.isRace) {
-                val c = raceCandidate(a, today)?.takeIf { it.weight > 0 }?.let {
+                val c = raceCandidate(a)?.takeIf { it.weight > 0 }?.let {
                     it.copy(weight = it.weight * 3.0 * recency)
                 }
                 if (c != null) {
                     candidates.add(c)
                     raceCount++
                 }
+                continue
             }
 
-            if (IntervalSessions.isThresholdLike(a)) {
-                val c = intervalCandidate(a, today)?.let { it.copy(weight = it.weight * 2.0 * recency) }
-                if (c != null) {
-                    candidates.add(c)
-                    intervalCount++
+            if (a.includeInCalc) {
+                val manual = when {
+                    a.intervals?.structured == true -> includedIntervalCandidate(a)
+                    // Интервальная по названию, но отрезков нет — общий темп не выдаём за гонку.
+                    IntervalSessions.looksLikeIntervals(a) -> null
+                    else -> includedSteadyCandidate(a)
+                }
+                if (manual != null) {
+                    candidates.add(manual.copy(weight = manual.weight * recency))
+                    when (manual.kind) {
+                        Kind.INTERVAL -> intervalCount++
+                        Kind.INCLUDED_RUN -> includedCount++
+                        else -> {}
+                    }
                 }
             }
+            // Автоматически в расчёт идут только гонки (включая подтип RACE);
+            // остальные тренировки — только по галочке «Учитывать в расчётах».
         }
 
         if (candidates.isEmpty()) return ThresholdEstimate()
@@ -115,17 +133,20 @@ object ThresholdEstimator {
             },
             raceCount = raceCount,
             intervalCount = intervalCount,
+            includedCount = includedCount,
         )
     }
 
-    private fun raceCandidate(a: Activity, today: LocalDate): Candidate? {
-        if (a.movingSec < 600 || a.distanceM < 3000) return null
+    private fun raceCandidate(a: Activity, minDistanceM: Double = 3000.0): Candidate? {
+        if (a.movingSec < 600 || a.distanceM < minDistanceM) return null
         val km = a.distanceM / 1000.0
         val racePace = a.movingSec / km
         if (racePace !in 150.0..420.0) return null
         val pace = raceToThresholdPace(racePace, km)
+        // Средний пульс марафона/сверхдлинной гонки (> 2 ч) плохо показывает ПАНО
+        // (дрейф, гликоген, жара) — такие гонки используем для темпа, но не для пульса.
         val lthr = a.avgHr
-            ?.takeIf { it in 125..215 }
+            ?.takeIf { a.movingSec <= 120 * 60 && it in 125..215 }
             ?.let { raceHrToLthr(it, a.movingSec) }
             ?.takeIf { it in 110..220 }
         return Candidate(
@@ -138,37 +159,100 @@ object ThresholdEstimator {
         )
     }
 
-    private fun intervalCandidate(a: Activity, _today: LocalDate): Candidate? {
-        val intervals = a.intervals ?: return null
-        val workPace = intervals.paceSec ?: return null
-        if (workPace !in 120.0..600.0) return null
-        val n = a.name.lowercase()
+    /**
+     * Ровная тренировка, вручную включённая галочкой «Учитывать в расчётах»:
+     * считается как гонка (пересчёт темпа по дистанции и пульса по длительности),
+     * но вес зависит от RPE; при RPE ≤ 4 пульс не используется (лёгкий бег не показывает ПАНО).
+     */
+    private fun includedSteadyCandidate(a: Activity): Candidate? {
+        if (a.movingSec < 600 || a.distanceM < 2500) return null
+        val km = a.distanceM / 1000.0
+        val avgPace = a.movingSec / km
+        if (avgPace !in 150.0..420.0) return null
         val rpe = a.rpe
-        val paceOffset = when {
-            n.contains("до пано") || n.contains("до  пано") ||
-                n.contains("ниже пано") || n.contains("ниже порога") -> -4.0
-            rpe != null && rpe >= 6 -> 8.0
-            else -> 0.0
-        }
-        val lthr = intervals.avgHr
-            ?.takeIf { it in 110..210 }
-            ?.let {
+        val lthr = a.avgHr
+            ?.takeIf { it in 125..215 }
+            ?.let { hr ->
                 when {
-                    intervals.repSec < 180 -> it + 3
-                    intervals.repSec < 240 -> it + 1
-                    else -> it
+                    rpe != null && rpe <= 4 -> null
+                    rpe != null && rpe in 5..6 -> hr
+                    else -> raceHrToLthr(hr, a.movingSec)
                 }
             }
             ?.takeIf { it in 110..220 }
-        val markerBonus = if (listOf("пано", "порог", "threshold", "lt2").any { n.contains(it) }) 1.15 else 1.0
+        val weight = when {
+            rpe == null -> 1.5
+            rpe <= 4 -> 0.1
+            rpe <= 6 -> 1.2
+            else -> 2.5
+        }
+        return Candidate(
+            kind = Kind.INCLUDED_RUN,
+            date = a.date,
+            title = a.name,
+            paceSec = raceToThresholdPace(avgPace, km),
+            lthr = lthr,
+            weight = weight,
+        )
+    }
+
+    /**
+     * Интервальная тренировка, вручную включённая галочкой: поправка к темпу рабочих
+     * отрезков и вес — по RPE (5 — порог, 8–10 — быстрее порога, 3–4 — медленнее).
+     */
+    private fun includedIntervalCandidate(a: Activity): Candidate? {
+        val intervals = a.intervals ?: return null
+        if (intervals.reps < 2) return null
+        val workPace = intervals.paceSec ?: return null
+        if (workPace !in 120.0..600.0) return null
+        val rpe = a.rpe
+        val n = a.name.lowercase()
+        val belowThreshold = n.contains("до пано") || n.contains("до  пано") ||
+            n.contains("ниже пано") || n.contains("ниже порога")
+        val paceOffset = includedIntervalPaceOffset(rpe) + if (belowThreshold) -4.0 else 0.0
+        val lthr = intervals.avgHr
+            ?.takeIf { it in 110..210 }
+            ?.let { base ->
+                var hr = base
+                if (intervals.repSec < 180) hr += 3 else if (intervals.repSec < 240) hr += 1
+                when {
+                    rpe != null && rpe >= 9 -> hr -= 4
+                    rpe == 8 -> hr -= 2
+                    rpe != null && rpe <= 4 -> hr += 2
+                }
+                hr
+            }
+            ?.takeIf { it in 110..220 }
+        val weight = when {
+            rpe == null -> 1.5
+            rpe <= 4 -> 0.2
+            rpe in 5..7 -> 2.2
+            rpe == 8 -> 1.8
+            else -> 1.4
+        }
         return Candidate(
             kind = Kind.INTERVAL,
             date = a.date,
             title = a.name,
             paceSec = workPace + paceOffset,
             lthr = lthr,
-            weight = markerBonus,
+            weight = weight,
         )
+    }
+
+    /** Поправка темпа рабочих отрезков к порогу по RPE (сек/км). */
+    fun includedIntervalPaceOffset(rpe: Int?): Double = when (rpe) {
+        null -> 8.0
+        1 -> -20.0
+        2 -> -16.0
+        3 -> -12.0
+        4 -> -8.0
+        5 -> 0.0
+        6 -> 5.0
+        7 -> 8.0
+        8 -> 15.0
+        9 -> 22.0
+        else -> 30.0
     }
 
     /** Перевод соревновательного темпа к пороговому (сек/км) по дистанции. */
@@ -177,8 +261,10 @@ object ThresholdEstimator {
             distanceKm <= 0.0 -> 1.0
             distanceKm <= 5.0 -> 1.055
             distanceKm <= 10.0 -> logInterpolate(distanceKm, 5.0, 1.055, 10.0, 1.015)
-            distanceKm <= 21.0975 -> logInterpolate(distanceKm, 10.0, 1.015, 21.0975, 0.975)
-            distanceKm <= 42.195 -> logInterpolate(distanceKm, 21.0975, 0.975, 42.195, 0.93)
+            // Небольшой запас по GPS-дистанции: полумарафон 21.2 км и марафон 42.4 км
+            // не должны проваливаться в следующий коэффициент.
+            distanceKm <= 22.0 -> logInterpolate(distanceKm, 10.0, 1.015, 21.0975, 0.975)
+            distanceKm <= 43.0 -> logInterpolate(distanceKm, 21.0975, 0.975, 42.195, 0.93)
             else -> 0.90
         }
         return racePaceSec * factor
@@ -215,6 +301,7 @@ object ThresholdEstimator {
     private fun basisLabel(c: Candidate): String = when (c.kind) {
         Kind.RACE -> "гонки ${Fmt.dateShort(c.date)}"
         Kind.INTERVAL -> "интервальной тренировки «${c.title.take(42)}» ${Fmt.dateShort(c.date)}"
+        Kind.INCLUDED_RUN -> "учтённой тренировки «${c.title.take(42)}» ${Fmt.dateShort(c.date)}"
     }
 
     /** «сегодня», «9 дней назад», «1 мес. 9 дней назад» — как в примере пользователя. */

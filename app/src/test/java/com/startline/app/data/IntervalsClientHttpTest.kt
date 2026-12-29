@@ -100,6 +100,11 @@ class IntervalsClientHttpTest {
         assertEquals(360, summary.repSec)
         assertEquals(250.0, summary.paceSec!!, 0.01) // 1000 / 4.0 м/с = 250 с/км
         assertEquals(169, summary.avgHr)
+        assertTrue(summary.structured)
+        assertEquals(600, summary.warmupSec)
+        assertEquals(600, summary.cooldownSec)
+        assertEquals(1, summary.restCount)
+        assertEquals(120, summary.restSec)
         val request = server.takeRequest()
         assertTrue(request.path!!.endsWith("/api/v1/activity/i1/intervals"))
     }

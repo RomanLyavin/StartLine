@@ -28,6 +28,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,6 +59,7 @@ import com.startline.app.data.Fmt
 import com.startline.app.data.Sport
 import com.startline.app.domain.AthleteModelBuilder
 import com.startline.app.domain.HrZones
+import com.startline.app.domain.IntervalSessions
 import com.startline.app.domain.WorkoutDetails
 import java.time.Instant
 import java.time.LocalDate
@@ -287,12 +290,62 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
                 onClick = { vm.setRaceOverride(activity.id, !activity.isRace) },
             )
             Text(
-                "признак можно изменить вручную",
+                "гонка: интервалы.icu (в т. ч. подтип RACE) + вручную",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextSecondary,
             )
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
+
+        val includedInCalc = activity.isRace || activity.includeInCalc
+        if (activity.sport == Sport.RUN) {
+            CardBox {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = includedInCalc,
+                        onCheckedChange = { checked ->
+                            if (!activity.isRace) vm.setIncludeInCalc(activity.id, checked)
+                        },
+                        enabled = !activity.isRace,
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = Lime,
+                            uncheckedColor = TextSecondary,
+                            checkmarkColor = Bg,
+                            disabledCheckedColor = Lime,
+                            disabledUncheckedColor = TextSecondary,
+                        ),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Учитывать в расчётах",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                        )
+                        Text(
+                            if (activity.isRace) {
+                                "Гонка (включая подтип «гонка» / RACE) учитывается автоматически; " +
+                                    "исключить можно, сняв отметку «гонка» выше."
+                            } else {
+                                "Глубокий разбор: ровный бег — как гонка; явные интервалы бега и отдыха — " +
+                                    "по рабочим отрезкам с учётом RPE."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                        )
+                    }
+                }
+                if (includedInCalc) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        calcAnalysisText(activity),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary,
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
 
         CardBox {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -330,10 +383,18 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
                     Cyan,
                 )
                 StatTile(
-                    if (activity.isRace) "гонка" else "тренировка",
+                    when {
+                        activity.isRace -> "гонка"
+                        activity.includeInCalc -> "в расчёте"
+                        else -> "тренировка"
+                    },
                     "отметка",
                     Modifier.weight(1f),
-                    if (activity.isRace) Orange else TextPrimary,
+                    when {
+                        activity.isRace -> Orange
+                        activity.includeInCalc -> Lime
+                        else -> TextPrimary
+                    },
                 )
                 StatTile(
                     activity.intervals?.takeIf { it.reps > 0 }?.let {
@@ -346,8 +407,9 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            "RPE и признак «гонка» загружаются из intervals.icu; гонки, пороговые интервалы и RPE " +
-                "используются в расчёте текущих порогов ПАНО во вкладке «Модель».",
+            "RPE, подтип «гонка» (RACE) и отрезки загружаются из intervals.icu. Гонки учитываются " +
+                "автоматически; для остальных тренировок поставьте галочку «Учитывать в расчётах» — " +
+                "ровный бег пойдёт как гонка, явные интервалы — по рабочим отрезкам и RPE (вкладка «Модель»).",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
         )
@@ -428,6 +490,38 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
         Spacer(Modifier.height(24.dp))
     }
 }
+
+/** Текст глубокого разбора тренировки для карточки «Учитывать в расчётах». */
+private fun calcAnalysisText(activity: Activity): String {
+    if (activity.isRace) {
+        return "В расчёте как гонка: средний темп пересчитывается к ПАНО по дистанции, пульс — по длительности."
+    }
+    val ints = activity.intervals
+        ?: return "Разбор ещё не загружен — нажмите галочку ещё раз или синхронизируйте тренировки."
+    val rpe = activity.rpe?.let { "RPE $it" } ?: "RPE не задан"
+    if (!ints.structured) {
+        if (IntervalSessions.looksLikeIntervals(activity)) {
+            return "Разбор: в названии есть интервалы, но intervals.icu не вернул рабочие отрезки — " +
+                "в расчёт не включается, чтобы общий темп не исказил порог. Проверьте разметку интервалов на сайте."
+        }
+        return "Разбор: явных интервалов с отдыхом/разминкой/заминкой не найдено — ровный бег, " +
+            "учитывается как гонка (вес по $rpe)."
+    }
+    val rest = if (ints.restCount > 0) {
+        "отдых ${ints.restCount}×${shortMin(ints.restSec)}"
+    } else {
+        "без явных пауз"
+    }
+    val warmup = if (ints.warmupSec > 0) "разминка ${shortMin(ints.warmupSec)}, " else ""
+    val cooldown = if (ints.cooldownSec > 0) ", заминка ${shortMin(ints.cooldownSec)}" else ""
+    val pace = ints.paceSec?.let { Fmt.pace(it) } ?: "—"
+    val hr = ints.avgHr?.let { "$it уд/мин" } ?: "—"
+    return "Разбор: явные интервалы ${ints.reps}×${shortMin(ints.repSec)}; " +
+        "$rest; ${warmup}рабочие отрезки $pace, пульс $hr$cooldown. $rpe → вывод по рабочим отрезкам и RPE."
+}
+
+private fun shortMin(sec: Int): String =
+    if (sec >= 60) "${(sec / 60.0).toInt() + if (sec % 60 >= 30) 1 else 0} мин" else "$sec сек"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

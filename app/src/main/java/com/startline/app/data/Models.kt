@@ -132,6 +132,8 @@ data class Activity(
     val rpe: Int? = null,
     /** Сводка рабочих отрезков интервальной тренировки (из intervals.icu); null — не загружена. */
     val intervals: ActivityIntervals? = null,
+    /** Ручная галочка «Учитывать в расчётах» (глубокий разбор: ровный бег как гонка, интервалы по RPE). */
+    val includeInCalc: Boolean = false,
 )
 
 /**
@@ -146,6 +148,17 @@ data class ActivityIntervals(
     /** Средний пульс рабочих отрезков, уд/мин. */
     val avgHr: Int?,
     val label: String = "",
+    /** Разминка (длинные краевые WORK-отрезки, исключённые из повторов), сек. */
+    val warmupSec: Int = 0,
+    /** Заминка (длинные краевые WORK-отрезки), сек. */
+    val cooldownSec: Int = 0,
+    /** Число и суммарная длительность пауз/восстановлений между рабочими отрезками. */
+    val restCount: Int = 0,
+    val restSec: Int = 0,
+    /** true — найдены явные повторяющиеся рабочие отрезки + отдых/разминка/заминка. */
+    val structured: Boolean = false,
+    /** Версия разбора: 1 — сводка v7 без разминки/заминки/structured, 2 — глубокий разбор. */
+    val analysisVersion: Int = 2,
 )
 
 data class WellnessDay(
