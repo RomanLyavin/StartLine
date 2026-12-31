@@ -321,6 +321,44 @@ class Repository(context: Context) {
     }
 
     /**
+     * Удаляет загруженную тренировку локально: она скрывается и больше не возвращается
+     * синхронизацией (id запоминается). Сама активность в intervals.icu не меняется.
+     */
+    fun deleteActivity(userId: Long, activityId: String) = db.hideActivity(userId, activityId)
+
+    /**
+     * Ручной RPE (1–10): сохраняется локально с приоритетом над значением из intervals.icu
+     * и отправляется туда (PUT /api/v1/activity/{id}, icu_rpe). [rpe] = null — вернуть значение
+     * из intervals.icu. Возвращает текст предупреждения, если отправить не удалось (локально
+     * значение всё равно сохранено), или null при успехе.
+     */
+    suspend fun setManualRpe(userId: Long, activityId: String, rpe: Int?): String? {
+        db.setRpeOverride(userId, activityId, rpe)
+        if (rpe == null) return null
+        val activity = db.activity(userId, activityId)
+        if (activity != null && activity.source != "intervals") {
+            return "RPE сохранён локально (тренировка не из intervals.icu)"
+        }
+        val profile = profile(userId)
+        if (profile.intervalsKey.isBlank()) {
+            return "RPE сохранён локально. Укажите API-ключ intervals.icu, чтобы передать его туда"
+        }
+        return try {
+            val client = IntervalsClient(profile.intervalsKey, profile.intervalsId.ifBlank { "0" })
+            withContext(Dispatchers.IO) { client.updateActivityRpe(activityId, rpe) }
+            null
+        } catch (e: Exception) {
+            logError("rpe", e.message ?: "rpe update error")
+            "RPE сохранён локально, но не отправлен в intervals.icu: ${e.message ?: "ошибка связи"}"
+        }
+    }
+
+    /** Включает/отключает тейпер для старта (влияет на экран «Тейпер» и план). */
+    fun setRaceTaperDisabled(userId: Long, raceId: Long, disabled: Boolean) {
+        db.setRaceTaperDisabled(userId, raceId, disabled)
+    }
+
+    /**
      * Принудительно загружает отрезки активности из intervals.icu и сохраняет разбор
      * (нужно при установке галочки «Учитывать в расчётах», даже если сводка уже была).
      */
@@ -361,6 +399,8 @@ class Repository(context: Context) {
 
             db.upsertActivities(activities)
             db.deleteDuplicateIntervalsActivities(userId, activities)
+            // Тренировки, удалённые в intervals.icu, убираем и локально (в пределах загруженного окна).
+            db.pruneIntervalsActivities(userId, activityOldest, today, activities.map { it.id }.toSet())
             db.upsertWellness(wellness, userId)
             fetchAndStoreIntervals(client, userId, today)
             val watchCount = syncWatchActivities(userId, profile, today)
@@ -402,6 +442,9 @@ class Repository(context: Context) {
 
             db.upsertActivities(activities)
             db.deleteDuplicateIntervalsActivities(userId, activities)
+            // Загружен период — локальные активности intervals.icu за него, отсутствующие в ответе,
+            // считаем удалёнными в intervals.icu и убираем (ручные/часовые активности не трогаем).
+            db.pruneIntervalsActivities(userId, from, to, activities.map { it.id }.toSet())
             db.upsertWellness(wellness, userId)
             fetchAndStoreIntervals(client, userId, LocalDate.now())
 

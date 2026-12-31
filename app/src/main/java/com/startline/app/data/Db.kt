@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.time.LocalDate
 
-class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 11) {
+class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 12) {
 
     init {
         // WAL: чтение не блокируется записью во время синхронизации и пересборки плана.
@@ -58,7 +58,8 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 11)
                 load_weeks_before_unload INTEGER NOT NULL DEFAULT 3,
                 bike_days_mask INTEGER NOT NULL DEFAULT 0,
                 run_days_mask INTEGER NOT NULL DEFAULT 0,
-                wave_anchor_day INTEGER NOT NULL DEFAULT 0
+                wave_anchor_day INTEGER NOT NULL DEFAULT 0,
+                taper_pcts TEXT NOT NULL DEFAULT '80,60,40,30'
             )
             """.trimIndent()
         )
@@ -162,7 +163,8 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 11)
                 priority TEXT NOT NULL,
                 distance_km REAL,
                 target_sec INTEGER,
-                notes TEXT
+                notes TEXT,
+                taper_disabled INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -208,6 +210,25 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 11)
                 user_id INTEGER PRIMARY KEY,
                 created_at INTEGER NOT NULL,
                 content TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE hidden_activities(
+                user_id INTEGER NOT NULL,
+                activity_id TEXT NOT NULL,
+                PRIMARY KEY(user_id, activity_id)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE rpe_overrides(
+                user_id INTEGER NOT NULL,
+                activity_id TEXT NOT NULL,
+                rpe INTEGER NOT NULL,
+                PRIMARY KEY(user_id, activity_id)
             )
             """.trimIndent()
         )
@@ -378,6 +399,30 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 11)
                 """.trimIndent()
             )
         }
+        if (oldVersion < 12) {
+            // Настройки тейпера, отключение тейпера у старта, ручной RPE и локально скрытые активности.
+            db.execSQL("ALTER TABLE profiles ADD COLUMN taper_pcts TEXT NOT NULL DEFAULT '80,60,40,30'")
+            db.execSQL("ALTER TABLE races ADD COLUMN taper_disabled INTEGER NOT NULL DEFAULT 0")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS hidden_activities(
+                    user_id INTEGER NOT NULL,
+                    activity_id TEXT NOT NULL,
+                    PRIMARY KEY(user_id, activity_id)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS rpe_overrides(
+                    user_id INTEGER NOT NULL,
+                    activity_id TEXT NOT NULL,
+                    rpe INTEGER NOT NULL,
+                    PRIMARY KEY(user_id, activity_id)
+                )
+                """.trimIndent()
+            )
+        }
     }
 
     // ---------- users ----------
@@ -467,6 +512,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 11)
                     bikeDaysMask = (c.intOrNull("bike_days_mask") ?: 0) and 0x7F,
                     runDaysMask = (c.intOrNull("run_days_mask") ?: 0) and 0x7F,
                     waveAnchorEpochDay = c.longOrZero("wave_anchor_day"),
+                    taperPcts = formatTaperPcts(parseTaperPcts(c.str("taper_pcts"))),
                 )
             }
     }
@@ -502,6 +548,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 11)
             put("bike_days_mask", p.bikeDaysMask and 0x7F)
             put("run_days_mask", p.runDaysMask and 0x7F)
             put("wave_anchor_day", p.waveAnchorEpochDay)
+            put("taper_pcts", formatTaperPcts(parseTaperPcts(p.taperPcts)))
             put("updated_at", System.currentTimeMillis())
         }
         writableDatabase.insertWithOnConflict("profiles", null, values, SQLiteDatabase.CONFLICT_REPLACE)
@@ -519,15 +566,132 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 11)
     fun upsertActivities(activities: List<Activity>) {
         if (activities.isEmpty()) return
         val db = writableDatabase
+        val hiddenByUser = activities.map { it.userId }.distinct().associateWith { hiddenActivities(it) }
         db.beginTransaction()
         try {
             for (a in activities) {
+                // Локально скрытые пользователем активности не возвращаем из синхронизации.
+                if (a.id in hiddenByUser[a.userId].orEmpty()) continue
                 db.insertWithOnConflict("activities", null, activityValues(a), SQLiteDatabase.CONFLICT_REPLACE)
             }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
+    }
+
+    /** Активности, скрытые пользователем кнопкой «Удалить» (не показываются и не возвращаются синком). */
+    fun hiddenActivities(userId: Long): Set<String> {
+        val result = HashSet<String>()
+        readableDatabase.query(
+            "hidden_activities", arrayOf("activity_id"), "user_id = ?", arrayOf(userId.toString()),
+            null, null, null,
+        ).use { c ->
+            while (c.moveToNext()) c.getString(0)?.let { result.add(it) }
+        }
+        return result
+    }
+
+    fun isHidden(userId: Long, activityId: String): Boolean {
+        var found = false
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM hidden_activities WHERE user_id = ? AND activity_id = ? LIMIT 1",
+            arrayOf(userId.toString(), activityId),
+        ).use { c -> found = c.moveToFirst() }
+        return found
+    }
+
+    /**
+     * Локальное удаление активности: запоминаем id как скрытый (чтобы синхронизация не вернула
+     * тренировку) и удаляем её данные и ручные переопределения. intervals.icu не меняется.
+     */
+    fun hideActivity(userId: Long, activityId: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val values = ContentValues().apply {
+                put("user_id", userId)
+                put("activity_id", activityId)
+            }
+            db.insertWithOnConflict("hidden_activities", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            db.delete("activities", "user_id = ? AND id = ?", arrayOf(userId.toString(), activityId))
+            db.delete("activity_intervals", "user_id = ? AND activity_id = ?", arrayOf(userId.toString(), activityId))
+            db.delete("race_overrides", "user_id = ? AND activity_id = ?", arrayOf(userId.toString(), activityId))
+            db.delete("calc_overrides", "user_id = ? AND activity_id = ?", arrayOf(userId.toString(), activityId))
+            db.delete("rpe_overrides", "user_id = ? AND activity_id = ?", arrayOf(userId.toString(), activityId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Ручной RPE (1–10); null — вернуть значение из intervals.icu. */
+    fun setRpeOverride(userId: Long, activityId: String, rpe: Int?) {
+        if (rpe == null) {
+            writableDatabase.delete(
+                "rpe_overrides", "user_id = ? AND activity_id = ?",
+                arrayOf(userId.toString(), activityId),
+            )
+            return
+        }
+        val values = ContentValues().apply {
+            put("user_id", userId)
+            put("activity_id", activityId)
+            put("rpe", rpe.coerceIn(1, 10))
+        }
+        writableDatabase.insertWithOnConflict("rpe_overrides", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    private fun rpeOverrides(userId: Long): Map<String, Int> {
+        val map = HashMap<String, Int>()
+        readableDatabase.query(
+            "rpe_overrides", arrayOf("activity_id", "rpe"), "user_id = ?", arrayOf(userId.toString()),
+            null, null, null,
+        ).use { c ->
+            while (c.moveToNext()) map[c.getString(0)] = c.getInt(1)
+        }
+        return map
+    }
+
+    /**
+     * Удаляет локальные активности intervals.icu за окно синхронизации [from..to], которых нет
+     * в свежем ответе API (тренировки, удалённые в intervals.icu). Ручные/часовые активности
+     * (source != 'intervals') не трогаем.
+     */
+    fun pruneIntervalsActivities(
+        userId: Long,
+        from: LocalDate,
+        to: LocalDate,
+        fetchedIds: Set<String>,
+    ): Int {
+        val db = writableDatabase
+        val stale = ArrayList<String>()
+        db.query(
+            "activities", arrayOf("id"),
+            "user_id = ? AND source = 'intervals' AND date >= ? AND date <= ?",
+            arrayOf(userId.toString(), from.toString(), to.toString()),
+            null, null, null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0) ?: continue
+                if (id !in fetchedIds) stale.add(id)
+            }
+        }
+        if (stale.isEmpty()) return 0
+        db.beginTransaction()
+        try {
+            for (id in stale) {
+                db.delete("activities", "user_id = ? AND id = ?", arrayOf(userId.toString(), id))
+                db.delete("activity_intervals", "user_id = ? AND activity_id = ?", arrayOf(userId.toString(), id))
+                db.delete("race_overrides", "user_id = ? AND activity_id = ?", arrayOf(userId.toString(), id))
+                db.delete("calc_overrides", "user_id = ? AND activity_id = ?", arrayOf(userId.toString(), id))
+                db.delete("rpe_overrides", "user_id = ? AND activity_id = ?", arrayOf(userId.toString(), id))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return stale.size
     }
 
     private fun activityValues(a: Activity): ContentValues = ContentValues().apply {
@@ -563,12 +727,16 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 11)
         val overrides = raceOverrides(userId)
         val calc = calcOverrides(userId)
         val intervals = activityIntervals(userId)
+        val hidden = hiddenActivities(userId)
+        val rpeOverrides = rpeOverrides(userId)
         val result = ArrayList<Activity>()
         readableDatabase.query(
             "activities", activityColumns, where, args, null, null, "date DESC, start_epoch DESC", limit.toString()
         ).use { c ->
             while (c.moveToNext()) {
-                readActivity(c, userId, overrides, calc, intervals)?.let { result.add(it) }
+                val id = c.getString(0) ?: continue
+                if (id in hidden) continue
+                readActivity(c, userId, overrides, calc, intervals, rpeOverrides)?.let { result.add(it) }
             }
         }
         return result
@@ -576,13 +744,16 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 11)
 
     /** Точечное чтение одной активности по составному ключу, без выгрузки списка. */
     fun activity(userId: Long, id: String): Activity? {
+        if (isHidden(userId, id)) return null
         val intervals = activityIntervals(userId, id)
         readableDatabase.query(
             "activities", activityColumns, "id = ? AND user_id = ?", arrayOf(id, userId.toString()),
             null, null, null, "1"
         ).use { c ->
             if (!c.moveToFirst()) return null
-            return readActivity(c, userId, raceOverrides(userId), calcOverrides(userId), intervals)
+            return readActivity(
+                c, userId, raceOverrides(userId), calcOverrides(userId), intervals, rpeOverrides(userId),
+            )
         }
     }
 
@@ -592,6 +763,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 11)
         overrides: Map<String, Boolean>,
         calcOverrides: Map<String, Boolean>,
         intervals: Map<String, ActivityIntervals>,
+        rpeOverrides: Map<String, Int>,
     ): Activity? {
         val id = c.getString(0) ?: return null
         val sportValue = Sport.fromKey(c.getString(2)) ?: return null
@@ -618,10 +790,11 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 11)
             atl = if (c.isNull(19)) null else c.getDouble(19),
             isRace = overrides[id] ?: (c.getInt(20) == 1),
             source = c.getString(21) ?: "intervals",
-            rpe = if (c.isNull(22)) null else c.getInt(22),
+            rpe = rpeOverrides[id] ?: if (c.isNull(22)) null else c.getInt(22),
             intervals = intervals[id],
             includeInCalc = calcOverrides[id] ?: false,
             isTrainer = c.getInt(23) == 1,
+            rpeManual = id in rpeOverrides,
         )
     }
 
@@ -871,6 +1044,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 11)
             put("distance_km", r.distanceKm)
             put("target_sec", r.targetSec)
             put("notes", r.notes)
+            put("taper_disabled", if (r.taperDisabled) 1 else 0)
         }
         return writableDatabase.insert("races", null, values)
     }
@@ -884,8 +1058,17 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 11)
             put("distance_km", r.distanceKm)
             put("target_sec", r.targetSec)
             put("notes", r.notes)
+            put("taper_disabled", if (r.taperDisabled) 1 else 0)
         }
         writableDatabase.update("races", values, "id = ? AND user_id = ?", arrayOf(r.id.toString(), r.userId.toString()))
+    }
+
+    /** Включает/отключает тейпер для конкретного старта. */
+    fun setRaceTaperDisabled(userId: Long, raceId: Long, disabled: Boolean) {
+        val values = ContentValues().apply { put("taper_disabled", if (disabled) 1 else 0) }
+        writableDatabase.update(
+            "races", values, "id = ? AND user_id = ?", arrayOf(raceId.toString(), userId.toString()),
+        )
     }
 
     fun races(userId: Long): List<Race> {
@@ -905,6 +1088,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "startline.db", null, 11)
                             distanceKm = c.doubleOrNull("distance_km"),
                             targetSec = c.intOrNull("target_sec"),
                             notes = c.str("notes") ?: "",
+                            taperDisabled = c.intOrNull("taper_disabled") == 1,
                         )
                     )
                 }

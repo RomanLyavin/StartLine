@@ -60,6 +60,7 @@ import com.startline.app.data.Sport
 import com.startline.app.domain.AthleteModelBuilder
 import com.startline.app.domain.HrZones
 import com.startline.app.domain.IntervalSessions
+import com.startline.app.domain.ThresholdEstimator
 import com.startline.app.domain.WorkoutDetails
 import java.time.Instant
 import java.time.LocalDate
@@ -245,6 +246,7 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
     DisposableEffect(activity.id) {
         onDispose { vm.closeActivity() }
     }
+    var confirmDelete by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -303,7 +305,11 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
         Spacer(Modifier.height(8.dp))
 
         val includedInCalc = activity.isRace || activity.includeInCalc
-        if (activity.sport == Sport.RUN) {
+        val thresholdSport = activity.sport == Sport.RUN || activity.sport == Sport.BIKE
+        if (thresholdSport) {
+            val singleEstimate = remember(activity, includedInCalc) {
+                if (includedInCalc) ThresholdEstimator.estimate(listOf(activity), LocalDate.now()) else null
+            }
             CardBox {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
@@ -332,9 +338,15 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
                                 activity.isRace ->
                                     "Гонка (подтип «гонка» / RACE или ручная отметка) учитывается автоматически; " +
                                         "исключить можно, сняв отметку «гонка» выше."
+                                activity.sport == Sport.BIKE && activity.isTrainer ->
+                                    "Тренажёр не считается гонкой автоматически; поставьте галочку вручную, " +
+                                        "чтобы учесть тренировку в расчёте FTP и пульса ПАНО (вело)."
+                                activity.sport == Sport.BIKE ->
+                                    "Глубокий разбор: ровная велотренировка — как гонка (мощность → FTP, пульс → ПАНО вело); " +
+                                        "явные интервалы — по рабочим отрезкам с учётом RPE."
                                 activity.isTrainer ->
                                     "Тренажёр не считается гонкой автоматически; поставьте галочку вручную, " +
-                                        "если тренировку нужно учесть в расчёте порогов."
+                                        "если тренировку нужно учесть в расчёте порогов бега."
                                 else ->
                                     "Глубокий разбор: ровный бег — как гонка; явные интервалы бега и отдыха — " +
                                         "по рабочим отрезкам с учётом RPE."
@@ -344,8 +356,36 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
                         )
                     }
                 }
-                if (includedInCalc) {
+                if (includedInCalc && singleEstimate != null) {
                     Spacer(Modifier.height(8.dp))
+                    Text("Расчёт по этой тренировке", style = MaterialTheme.typography.labelMedium, color = Cyan)
+                    Spacer(Modifier.height(4.dp))
+                    if (activity.sport == Sport.BIKE) {
+                        Text(
+                            "Предполагаемый FTP: ${singleEstimate.ftpWatts?.let { "$it Вт" } ?: "—"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                        )
+                        Text(
+                            "Пульс ПАНО (вело): ${singleEstimate.lthrBike?.let { "$it уд/мин" } ?: "—"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                        )
+                    } else {
+                        Text(
+                            "Предполагаемый темп ПАНО: ${singleEstimate.paceSec?.let { "${Fmt.paceShort(it)} /км" } ?: "—"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                        )
+                        Text(
+                            "Пульс ПАНО: ${singleEstimate.lthrRun?.let { "$it уд/мин" } ?: "—"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text("Подробности расчёта", style = MaterialTheme.typography.labelMedium, color = Cyan)
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         calcAnalysisText(activity),
                         style = MaterialTheme.typography.bodySmall,
@@ -416,11 +456,61 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
                 )
             }
         }
+        Spacer(Modifier.height(12.dp))
+
+        CardBox {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    SectionLabel("Оценка усилия")
+                    Text("RPE вручную", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                }
+                if (activity.rpeManual) Pill("вручную", Cyan, solid = true)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (activity.rpeManual) {
+                    "Задан вручную: ${activity.rpe}/10. Имеет приоритет над значением из intervals.icu и передаётся туда."
+                } else {
+                    "Из intervals.icu: ${activity.rpe?.let { "$it/10" } ?: "не задан"}. Нажмите значение, чтобы задать вручную."
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+            )
+            Spacer(Modifier.height(8.dp))
+            listOf(1..5, 6..10).forEachIndexed { index, range ->
+                if (index > 0) Spacer(Modifier.height(6.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    range.forEach { v ->
+                        SelectChip(
+                            text = "$v",
+                            selected = activity.rpe == v,
+                            onClick = {
+                                if (activity.rpe == v && activity.rpeManual) {
+                                    vm.setManualRpe(activity.id, null)
+                                } else {
+                                    vm.setManualRpe(activity.id, v)
+                                }
+                            },
+                            color = Cyan,
+                        )
+                    }
+                }
+            }
+            if (activity.rpeManual) {
+                Spacer(Modifier.height(8.dp))
+                GhostButton("Сбросить ручной RPE", onClick = { vm.setManualRpe(activity.id, null) })
+            }
+        }
+
         Spacer(Modifier.height(6.dp))
         Text(
             "RPE, подтип «гонка» (RACE), признак «тренажёр» и отрезки загружаются из отдельных полей intervals.icu. " +
                 "Гонки учитываются автоматически; для остальных тренировок поставьте галочку «Учитывать в расчётах» — " +
-                "ровный бег пойдёт как гонка, явные интервалы — по рабочим отрезкам и RPE (вкладка «Модель»).",
+                "ровная тренировка пойдёт как гонка, явные интервалы — по рабочим отрезкам и RPE (вкладка «Модель»). " +
+                "Бег и велосипед считаются раздельно: у бега — темп и пульс ПАНО, у велосипеда — FTP и пульс ПАНО (вело).",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
         )
@@ -571,14 +661,59 @@ fun ActivityDetailScreen(vm: AppViewModel, activity: Activity, onBack: () -> Uni
             })
         }
 
+        Spacer(Modifier.height(12.dp))
+        CardBox {
+            Text("Удаление тренировки", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Удаляет тренировку из приложения. В intervals.icu она не меняется; синхронизация не вернёт её обратно.",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+            )
+            Spacer(Modifier.height(8.dp))
+            GhostButton("Удалить тренировку", onClick = { confirmDelete = true })
+        }
+
         Spacer(Modifier.height(24.dp))
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            containerColor = SurfaceDark,
+            title = { Text("Удалить тренировку?", style = MaterialTheme.typography.titleLarge, color = TextPrimary) },
+            text = {
+                Text(
+                    "«${activity.name}» будет удалена из приложения и не вернётся при синхронизации. " +
+                        "В intervals.icu тренировка останется.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    vm.deleteActivity(activity.id)
+                    onBack()
+                }) { Text("Удалить", color = Red) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("Отмена", color = TextSecondary) }
+            },
+        )
     }
 }
 
 /** Текст глубокого разбора тренировки для карточки «Учитывать в расчётах». */
 private fun calcAnalysisText(activity: Activity): String {
+    val isBike = activity.sport == Sport.BIKE
     if (activity.isRace) {
-        return "В расчёте как гонка: средний темп пересчитывается к ПАНО по дистанции, пульс — по длительности."
+        return if (isBike) {
+            "В расчёте как гонка: FTP оценивается по средней/нормализованной мощности с поправкой " +
+                "на длительность, пульс ПАНО (вело) — по среднему пульсу с поправкой на длительность."
+        } else {
+            "В расчёте как гонка: средний темп пересчитывается к ПАНО по дистанции, пульс — по длительности."
+        }
     }
     val ints = activity.intervals
         ?: return "Разбор ещё не загружен — нажмите галочку ещё раз или синхронизируйте тренировки."
@@ -586,10 +721,16 @@ private fun calcAnalysisText(activity: Activity): String {
     if (!ints.structured) {
         if (IntervalSessions.looksLikeIntervals(activity)) {
             return "Разбор: в названии есть интервалы, но intervals.icu не вернул рабочие отрезки — " +
-                "в расчёт не включается, чтобы общий темп не исказил порог. Проверьте разметку интервалов на сайте."
+                "в расчёт не включается, чтобы общий темп/мощность не исказил порог. " +
+                "Проверьте разметку интервалов на сайте."
         }
-        return "Разбор: явных интервалов с отдыхом/разминкой/заминкой не найдено — ровный бег, " +
-            "учитывается как гонка (вес по $rpe)."
+        return if (isBike) {
+            "Разбор: явных интервалов с отдыхом/разминкой/заминкой не найдено — ровная велотренировка, " +
+                "учитывается как гонка (мощность → FTP, пульс → ПАНО вело; вес по $rpe)."
+        } else {
+            "Разбор: явных интервалов с отдыхом/разминкой/заминкой не найдено — ровный бег, " +
+                "учитывается как гонка (вес по $rpe)."
+        }
     }
     val rest = if (ints.restCount > 0) {
         "отдых ${ints.restCount}×${shortMin(ints.restSec)}"
@@ -598,8 +739,15 @@ private fun calcAnalysisText(activity: Activity): String {
     }
     val warmup = if (ints.warmupSec > 0) "разминка ${shortMin(ints.warmupSec)}, " else ""
     val cooldown = if (ints.cooldownSec > 0) ", заминка ${shortMin(ints.cooldownSec)}" else ""
-    val pace = ints.paceSec?.let { Fmt.pace(it) } ?: "—"
     val hr = ints.avgHr?.let { "$it уд/мин" } ?: "—"
+    if (isBike) {
+        val power = activity.normPower ?: activity.avgPower
+        val powerText = power?.let { "мощность ср. $it Вт" } ?: "мощность не указана"
+        return "Разбор: явные интервалы ${ints.reps}×${shortMin(ints.repSec)}; " +
+            "$rest; ${warmup}пульс рабочих отрезков $hr, $powerText$cooldown. " +
+            "$rpe → вывод по рабочим отрезкам и RPE (FTP — по мощности, ПАНО вело — по пульсу)."
+    }
+    val pace = ints.paceSec?.let { Fmt.pace(it) } ?: "—"
     return "Разбор: явные интервалы ${ints.reps}×${shortMin(ints.repSec)}; " +
         "$rest; ${warmup}рабочие отрезки $pace, пульс $hr$cooldown. $rpe → вывод по рабочим отрезкам и RPE."
 }

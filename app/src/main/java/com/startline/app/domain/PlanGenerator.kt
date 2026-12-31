@@ -53,7 +53,11 @@ object PlanEngine {
         /** Поправка после недовыполненной/пропущенной качественной тренировки. */
         feedback: ExecutionFeedback = ExecutionFeedback(),
     ): List<Workout> {
-        val futureRaces = races.filter { !it.date.isBefore(today) }.sortedBy { it.date }
+        // Старты с отключённым вручную тейпером не выбираются целью подводки и не создают
+        // недели подводки/специфики/стартовой недели в плане.
+        val futureRaces = races
+            .filter { !it.date.isBefore(today) && !it.taperDisabled }
+            .sortedBy { it.date }
         val targetRace = futureRaces.filter { it.priority == RacePriority.A }.minByOrNull { it.date }
             ?: futureRaces.minByOrNull { it.date }
         val scheme = PeriodizationScheme.fromKey(profile.periodization)
@@ -753,9 +757,11 @@ object PlanEngine {
             return true
         }
 
+        // Порядок важен: высокоинтенсивная ставится раньше лёгкой и на свой день,
+        // иначе лёгкая занимает день highIntensityDay и качественная уезжает на другой день.
         if (runBudget >= 1) place(SlotRole.LONG, profile.longRunDay - 1)
-        if (runBudget >= 2) place(SlotRole.EASY, 0)
         if (runBudget >= 3) place(SlotRole.HIGH, profile.highIntensityDay - 1)
+        if (runBudget >= 2) place(SlotRole.EASY, 0)
 
         var remaining = runBudget - 3
         if (remaining > 0) {
@@ -835,9 +841,11 @@ object PlanEngine {
         }
 
         val runBudget = runDays.size
+        // HIGH раньше EASY: день высокоинтенсивной тренировки должен достаться качественной сессии,
+        // а не лёгкому бегу (иначе при отсутствии понедельника EASY занимает вторник и HIGH уезжает).
         if (runBudget >= 1) placeRun(SlotRole.LONG, profile.longRunDay - 1)
-        if (runBudget >= 2) placeRun(SlotRole.EASY, 0)
         if (runBudget >= 3) placeRun(SlotRole.HIGH, profile.highIntensityDay - 1)
+        if (runBudget >= 2) placeRun(SlotRole.EASY, 0)
 
         var remaining = runBudget - 3
         if (remaining > 0) {

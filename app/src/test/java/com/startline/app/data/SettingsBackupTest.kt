@@ -136,6 +136,18 @@ class SettingsBackupTest {
     }
 
     @Test
+    fun taperPercentagesRoundTripAndClamp() {
+        val custom = profile.copy(taperPcts = "75,55,35,20")
+        val restored = SettingsBackup.importJson(SettingsBackup.exportJson(custom, includeKeys = true))
+        assertEquals("75,55,35,20", restored.taperPcts)
+        assertEquals(custom.copy(userId = 0), restored)
+        val old = SettingsBackup.importJson("""{"version":1,"name":"Roman"}""")
+        assertEquals("80,60,40,30", old.taperPcts)
+        val bad = SettingsBackup.importJson("""{"version":2,"taperPcts":"abc,2,999,50"}""")
+        assertEquals("80,60,40,50", bad.taperPcts)
+    }
+
+    @Test
     fun importClampsOutOfRangePlanSettings() {
         val json = """{"version":1,"periodization":"","loadWeeksBeforeUnload":9,"bikeDaysMask":255,"waveAnchorEpochDay":-5}"""
         val restored = SettingsBackup.importJson(json)

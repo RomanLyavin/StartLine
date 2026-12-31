@@ -9,8 +9,13 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
-/** Оценка текущих порогов бега по гонкам и пороговым интервалам, с основанием и датой. */
+/**
+ * Оценка текущих порогов по гонкам и пороговым тренировкам, с основанием и датой.
+ * Бег и велосипед считаются раздельно: у бега — темп и пульс ПАНО, у велосипеда — FTP (по мощности)
+ * и пульс ПАНО. [paceSec]/[lthrRun] и [ftpWatts]/[lthrBike] не смешиваются.
+ */
 data class ThresholdEstimate(
+    // --- бег ---
     val paceSec: Int? = null,
     val lthrRun: Int? = null,
     /** Основание для темпа: «гонки 20.11.2026» или «интервальной тренировки …». */
@@ -25,25 +30,48 @@ data class ThresholdEstimate(
     val intervalCount: Int = 0,
     /** Ровные тренировки, вручную включённые галочкой «Учитывать в расчётах» (как гонки). */
     val includedCount: Int = 0,
+    // --- велосипед ---
+    val ftpWatts: Int? = null,
+    val lthrBike: Int? = null,
+    val ftpBasis: String? = null,
+    val ftpBasisDate: LocalDate? = null,
+    val bikeHrBasis: String? = null,
+    val bikeHrBasisDate: LocalDate? = null,
+    val ftpSummary: String? = null,
+    val bikeHrSummary: String? = null,
+    val bikeRaceCount: Int = 0,
+    val bikeIntervalCount: Int = 0,
+    val bikeIncludedCount: Int = 0,
 ) {
-    val hasData: Boolean get() = paceSec != null || lthrRun != null
+    val hasRunData: Boolean get() = paceSec != null || lthrRun != null
+    val hasBikeData: Boolean get() = ftpWatts != null || lthrBike != null
+    val hasData: Boolean get() = hasRunData || hasBikeData
 }
 
 /**
- * Расчёт текущих порогов бега (темп и пульс ПАНО) без сети, по уже загруженным данным:
+ * Расчёт текущих порогов без сети, по уже загруженным данным.
+ *
+ * Бег (темп и пульс ПАНО):
  *  - гонки (отметка «гонка»): темп пересчитывается к порогу по дистанции
  *    (5 км ×1.055, 10 км ×1.015, полумарафон ×0.975, марафон ×0.93), пульс — по длительности;
  *  - вручную включённые тренировки (галочка «Учитывать в расчётах»): ровный бег считается
  *    как гонка (вес зависит от RPE; при низком RPE пульс не искажает ПАНО), а явные
- *    интервалы разбираются по рабочим отрезкам с поправкой и весом по RPE;
- *  - свежие результаты весят больше (затухание ∝ exp(−возраст/120 дней)),
- *    итог — взвешенное среднее; в основании указывается самый весомый источник и его дата.
+ *    интервалы разбираются по рабочим отрезкам с поправкой и весом по RPE.
+ *
+ * Велосипед (FTP и пульс ПАНО), аналогично и раздельно:
+ *  - гонки: FTP из средней/нормализованной мощности с поправкой на длительность,
+ *    пульс ПАНО — по среднему пульсу с поправкой на длительность;
+ *  - вручную включённые тренировки: мощность → FTP с весом по RPE (при низком RPE пульс
+ *    не учитывается), интервалы — по рабочим отрезкам (пульс) и мощности.
+ *
+ * Свежие результаты весят больше (затухание ∝ exp(−возраст/120 дней)),
+ * итог — взвешенное среднее; в основании указывается самый весомый источник и его дата.
  * Автоматически учитываются только гонки (включая подтип RACE); остальные тренировки —
  * после галочки «Учитывать в расчётах».
  */
 object ThresholdEstimator {
 
-    private enum class Kind { RACE, INTERVAL, INCLUDED_RUN }
+    private enum class Kind { RACE, INTERVAL, INCLUDED_RUN, INCLUDED_BIKE, BIKE_INTERVAL, BIKE_RACE }
 
     private data class Candidate(
         val kind: Kind,
@@ -52,9 +80,30 @@ object ThresholdEstimator {
         val paceSec: Double?,
         val lthr: Int?,
         val weight: Double,
+        val ftpWatts: Double? = null,
     )
 
     fun estimate(activities: List<Activity>, today: LocalDate = LocalDate.now()): ThresholdEstimate {
+        val run = estimateRun(activities, today)
+        val bike = estimateBike(activities, today)
+        return run.copy(
+            ftpWatts = bike.ftpWatts,
+            lthrBike = bike.lthrBike,
+            ftpBasis = bike.ftpBasis,
+            ftpBasisDate = bike.ftpBasisDate,
+            bikeHrBasis = bike.bikeHrBasis,
+            bikeHrBasisDate = bike.bikeHrBasisDate,
+            ftpSummary = bike.ftpSummary,
+            bikeHrSummary = bike.bikeHrSummary,
+            bikeRaceCount = bike.bikeRaceCount,
+            bikeIntervalCount = bike.bikeIntervalCount,
+            bikeIncludedCount = bike.bikeIncludedCount,
+        )
+    }
+
+    // ---------- бег ----------
+
+    private fun estimateRun(activities: List<Activity>, today: LocalDate): ThresholdEstimate {
         val candidates = ArrayList<Candidate>()
         var raceCount = 0
         var intervalCount = 0
@@ -62,8 +111,7 @@ object ThresholdEstimator {
 
         for (a in activities) {
             if (a.sport != Sport.RUN || a.date.isAfter(today)) continue
-            val age = ChronoUnit.DAYS.between(a.date, today).coerceAtLeast(0)
-            val recency = exp(-age / 120.0).coerceAtLeast(0.08)
+            val recency = recencyWeight(a.date, today)
 
             if (a.isRace) {
                 val c = raceCandidate(a)?.takeIf { it.weight > 0 }?.let {
@@ -180,12 +228,7 @@ object ThresholdEstimator {
                 }
             }
             ?.takeIf { it in 110..220 }
-        val weight = when {
-            rpe == null -> 1.5
-            rpe <= 4 -> 0.1
-            rpe <= 6 -> 1.2
-            else -> 2.5
-        }
+        val weight = steadyWeight(rpe)
         return Candidate(
             kind = Kind.INCLUDED_RUN,
             date = a.date,
@@ -194,6 +237,13 @@ object ThresholdEstimator {
             lthr = lthr,
             weight = weight,
         )
+    }
+
+    private fun steadyWeight(rpe: Int?): Double = when {
+        rpe == null -> 1.5
+        rpe <= 4 -> 0.1
+        rpe <= 6 -> 1.2
+        else -> 2.5
     }
 
     /**
@@ -212,24 +262,9 @@ object ThresholdEstimator {
         val paceOffset = includedIntervalPaceOffset(rpe) + if (belowThreshold) -4.0 else 0.0
         val lthr = intervals.avgHr
             ?.takeIf { it in 110..210 }
-            ?.let { base ->
-                var hr = base
-                if (intervals.repSec < 180) hr += 3 else if (intervals.repSec < 240) hr += 1
-                when {
-                    rpe != null && rpe >= 9 -> hr -= 4
-                    rpe == 8 -> hr -= 2
-                    rpe != null && rpe <= 4 -> hr += 2
-                }
-                hr
-            }
+            ?.let { base -> intervalLthr(base, intervals.repSec, rpe) }
             ?.takeIf { it in 110..220 }
-        val weight = when {
-            rpe == null -> 1.5
-            rpe <= 4 -> 0.2
-            rpe in 5..7 -> 2.2
-            rpe == 8 -> 1.8
-            else -> 1.4
-        }
+        val weight = intervalWeight(rpe)
         return Candidate(
             kind = Kind.INTERVAL,
             date = a.date,
@@ -238,6 +273,202 @@ object ThresholdEstimator {
             lthr = lthr,
             weight = weight,
         )
+    }
+
+    private fun intervalLthr(base: Int, repSec: Int, rpe: Int?): Int {
+        var hr = base
+        if (repSec < 180) hr += 3 else if (repSec < 240) hr += 1
+        when {
+            rpe != null && rpe >= 9 -> hr -= 4
+            rpe == 8 -> hr -= 2
+            rpe != null && rpe <= 4 -> hr += 2
+        }
+        return hr
+    }
+
+    private fun intervalWeight(rpe: Int?): Double = when {
+        rpe == null -> 1.5
+        rpe <= 4 -> 0.2
+        rpe in 5..7 -> 2.2
+        rpe == 8 -> 1.8
+        else -> 1.4
+    }
+
+    // ---------- велосипед ----------
+
+    private fun estimateBike(activities: List<Activity>, today: LocalDate): ThresholdEstimate {
+        val candidates = ArrayList<Candidate>()
+        var raceCount = 0
+        var intervalCount = 0
+        var includedCount = 0
+
+        for (a in activities) {
+            if (a.sport != Sport.BIKE || a.date.isAfter(today)) continue
+            val recency = recencyWeight(a.date, today)
+
+            if (a.isRace) {
+                val c = bikeRaceCandidate(a)?.let { it.copy(weight = it.weight * 3.0 * recency) }
+                if (c != null) {
+                    candidates.add(c)
+                    raceCount++
+                }
+                continue
+            }
+
+            if (a.includeInCalc) {
+                val manual = when {
+                    a.intervals?.structured == true -> bikeIntervalCandidate(a)
+                    IntervalSessions.looksLikeIntervals(a) -> null
+                    else -> bikeIncludedSteadyCandidate(a)
+                }
+                if (manual != null) {
+                    candidates.add(manual.copy(weight = manual.weight * recency))
+                    when (manual.kind) {
+                        Kind.BIKE_INTERVAL -> intervalCount++
+                        Kind.INCLUDED_BIKE -> includedCount++
+                        else -> {}
+                    }
+                }
+            }
+        }
+
+        if (candidates.isEmpty()) return ThresholdEstimate()
+
+        val ftpCandidates = candidates.filter { it.ftpWatts != null && it.ftpWatts!! in 60.0..600.0 }
+        val hrCandidates = candidates.filter { it.lthr != null && it.lthr!! in 110..220 }
+
+        val ftpAvg = weightedAverage(ftpCandidates.map { it.ftpWatts!! to it.weight })
+        val ftpRounded = ftpAvg?.let { it.roundToInt().coerceIn(60, 600) }
+        val ftpBasis = ftpCandidates.maxByOrNull { it.weight }
+
+        val hrAvg = weightedAverage(hrCandidates.map { it.lthr!!.toDouble() to it.weight })
+        val hrRounded = hrAvg?.let { it.roundToInt().coerceIn(110, 220) }
+        val hrBasis = hrCandidates.maxByOrNull { it.weight }
+
+        val ftpLabel = ftpBasis?.let { basisLabel(it) }
+        val hrLabel = hrBasis?.let { basisLabel(it) }
+
+        return ThresholdEstimate(
+            ftpWatts = ftpRounded,
+            lthrBike = hrRounded,
+            ftpBasis = ftpLabel,
+            ftpBasisDate = ftpBasis?.date,
+            bikeHrBasis = hrLabel,
+            bikeHrBasisDate = hrBasis?.date,
+            ftpSummary = if (ftpRounded != null && ftpBasis != null) {
+                "Текущий FTP примерно $ftpRounded Вт, " +
+                    "на основании ${ftpLabel!!} (${agoText(ftpBasis.date, today)})."
+            } else {
+                null
+            },
+            bikeHrSummary = if (hrRounded != null && hrBasis != null) {
+                "Текущий пульс ПАНО (вело) примерно $hrRounded уд/мин, " +
+                    "на основании ${hrLabel!!} (${agoText(hrBasis.date, today)})."
+            } else {
+                null
+            },
+            bikeRaceCount = raceCount,
+            bikeIntervalCount = intervalCount,
+            bikeIncludedCount = includedCount,
+        )
+    }
+
+    private fun bikeRaceCandidate(a: Activity): Candidate? {
+        if (a.movingSec < 480) return null
+        val power = a.normPower ?: a.avgPower
+        val ftp = power?.let { bikePowerToFtp(it.toDouble(), a.movingSec) }
+        val lthr = a.avgHr
+            ?.takeIf { a.movingSec <= 180 * 60 && it in 115..215 }
+            ?.let { raceHrToLthr(it, a.movingSec) }
+            ?.takeIf { it in 110..220 }
+        if (ftp == null && lthr == null) return null
+        return Candidate(
+            kind = Kind.BIKE_RACE,
+            date = a.date,
+            title = a.name,
+            paceSec = null,
+            lthr = lthr,
+            weight = 1.0,
+            ftpWatts = ftp,
+        )
+    }
+
+    private fun bikeIncludedSteadyCandidate(a: Activity): Candidate? {
+        if (a.movingSec < 480) return null
+        val rpe = a.rpe
+        val power = a.normPower ?: a.avgPower
+        val ftp = power?.let { bikePowerToFtp(it.toDouble(), a.movingSec) }
+        val lthr = a.avgHr
+            ?.takeIf { it in 115..215 }
+            ?.let { hr ->
+                when {
+                    rpe != null && rpe <= 4 -> null
+                    rpe != null && rpe in 5..6 -> hr
+                    else -> raceHrToLthr(hr, a.movingSec)
+                }
+            }
+            ?.takeIf { it in 110..220 }
+        if (ftp == null && lthr == null) return null
+        return Candidate(
+            kind = Kind.INCLUDED_BIKE,
+            date = a.date,
+            title = a.name,
+            paceSec = null,
+            lthr = lthr,
+            weight = steadyWeight(rpe),
+            ftpWatts = ftp,
+        )
+    }
+
+    private fun bikeIntervalCandidate(a: Activity): Candidate? {
+        val intervals = a.intervals ?: return null
+        if (intervals.reps < 2) return null
+        val rpe = a.rpe
+        val power = a.normPower ?: a.avgPower
+        val ftp = power?.let { bikePowerToFtp(it.toDouble(), a.movingSec) }
+        val lthr = intervals.avgHr
+            ?.takeIf { it in 110..210 }
+            ?.let { base -> intervalLthr(base, intervals.repSec, rpe) }
+            ?.takeIf { it in 110..220 }
+        if (ftp == null && lthr == null) return null
+        return Candidate(
+            kind = Kind.BIKE_INTERVAL,
+            date = a.date,
+            title = a.name,
+            paceSec = null,
+            lthr = lthr,
+            weight = intervalWeight(rpe),
+            ftpWatts = ftp,
+        )
+    }
+
+    /**
+     * Переводит среднюю/нормализованную мощность тренировки или гонки в оценку FTP (Вт)
+     * с поправкой на длительность: чем короче работа, тем выше она относительно часовой мощности.
+     */
+    fun bikePowerToFtp(powerWatts: Double, movingSec: Int): Double? {
+        if (powerWatts <= 0.0 || movingSec < 360) return null
+        val minutes = movingSec / 60.0
+        val factor = when {
+            minutes <= 5 -> 0.80
+            minutes <= 10 -> 0.85
+            minutes <= 20 -> 0.90
+            minutes <= 45 -> 0.95
+            minutes <= 75 -> 0.98
+            minutes <= 120 -> 1.00
+            minutes <= 180 -> 0.95
+            minutes <= 240 -> 0.90
+            else -> 0.85
+        }
+        val ftp = powerWatts * factor
+        return if (ftp in 60.0..600.0) ftp else null
+    }
+
+    // ---------- общее ----------
+
+    private fun recencyWeight(date: LocalDate, today: LocalDate): Double {
+        val age = ChronoUnit.DAYS.between(date, today).coerceAtLeast(0)
+        return exp(-age / 120.0).coerceAtLeast(0.08)
     }
 
     /** Поправка темпа рабочих отрезков к порогу по RPE (сек/км). */
@@ -299,9 +530,11 @@ object ThresholdEstimator {
     }
 
     private fun basisLabel(c: Candidate): String = when (c.kind) {
-        Kind.RACE -> "гонки ${Fmt.dateShort(c.date)}"
-        Kind.INTERVAL -> "интервальной тренировки «${c.title.take(42)}» ${Fmt.dateShort(c.date)}"
-        Kind.INCLUDED_RUN -> "учтённой тренировки «${c.title.take(42)}» ${Fmt.dateShort(c.date)}"
+        Kind.RACE, Kind.BIKE_RACE -> "гонки ${Fmt.dateShort(c.date)}"
+        Kind.INTERVAL, Kind.BIKE_INTERVAL ->
+            "интервальной тренировки «${c.title.take(42)}» ${Fmt.dateShort(c.date)}"
+        Kind.INCLUDED_RUN, Kind.INCLUDED_BIKE ->
+            "учтённой тренировки «${c.title.take(42)}» ${Fmt.dateShort(c.date)}"
     }
 
     /** «сегодня», «9 дней назад», «1 мес. 9 дней назад» — как в примере пользователя. */

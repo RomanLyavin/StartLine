@@ -154,7 +154,9 @@ fun ProfileForm(
             SectionLabel("Пульс и пороги")
             Spacer(Modifier.height(4.dp))
             Text(
-                "ПАНО — пульс и темп на анаэробном пороге. Эти значения задают зоны для плана.",
+                "Бег и велосипед считаются раздельно. ПАНО — пульс и темп на анаэробном пороге, " +
+                    "FTP — пороговая мощность на велосипеде. Эти значения задают зоны для плана; " +
+                    "текущие пороги можно рассчитать по тренировкам на вкладке «Модель».",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
             )
@@ -314,7 +316,7 @@ fun ProfileScreen(
                     if (vm.appLockEnabled) "Блокировка приложения: включена" else "Блокировка приложения: выключена",
                     onClick = { vm.setAppLock(!vm.appLockEnabled) },
                 )
-                GhostButton("Расписание тренировок", onClick = onOpenSchedule)
+                GhostButton("Настройки тренировок", onClick = onOpenSchedule)
                 GhostButton("Тейпер", onClick = onOpenTaper)
                 GhostButton("Часы", onClick = onOpenWatches)
                 GhostButton("Резервная копия настроек", onClick = onOpenBackup)

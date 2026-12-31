@@ -54,4 +54,45 @@ class TaperEngineTest {
         )
         assertEquals(12L, plan.daysLeft)
     }
+
+    @Test
+    fun customPercentagesChangeStepVolumesAndNotes() {
+        val plan = TaperEngine.plan(
+            listOf(race(today.plusDays(10))),
+            today,
+            listOf(70, 50, 30, 20),
+        )
+        val current = plan.current!!
+        assertEquals("Подводка 2", current.phase)
+        assertEquals(50, current.volumePct)
+        assertTrue(current.note.contains("на 50%"))
+        assertEquals(listOf(100, 70, 50, 30, 20, 0), plan.steps.map { it.volumePct })
+        // Некорректные значения заменяются стандартными.
+        val fallback = TaperEngine.plan(listOf(race(today.plusDays(10))), today, listOf(150, 0))
+        assertEquals(listOf(100, 80, 60, 40, 30, 0), fallback.steps.map { it.volumePct })
+    }
+
+    @Test
+    fun disabledRaceIsSkippedInFavourOfNextStart() {
+        val disabled = race(today.plusDays(12)).copy(taperDisabled = true)
+        val plan = TaperEngine.plan(listOf(disabled, race(today.plusDays(40))), today)
+        assertEquals(40L, plan.daysLeft)
+    }
+
+    @Test
+    fun allUpcomingRacesDisabledTellsUserWhy() {
+        val plan = TaperEngine.plan(listOf(race(today.plusDays(5)).copy(taperDisabled = true)), today)
+        assertNull(plan.race)
+        assertTrue(plan.recommendation.contains("отключён"))
+    }
+
+    @Test
+    fun planFromProfileParsesStoredPercentages() {
+        val plan = TaperEngine.planFromProfile(
+            listOf(race(today.plusDays(10))),
+            today,
+            "75,55,35,25",
+        )
+        assertEquals(listOf(100, 75, 55, 35, 25, 0), plan.steps.map { it.volumePct })
+    }
 }

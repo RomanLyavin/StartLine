@@ -1,5 +1,6 @@
 package com.startline.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -117,6 +118,28 @@ private fun MainShell(vm: AppViewModel) {
     var showAiSettings by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
+
+    // Системный жест «назад»: закрывает вложенный экран/карточку тренировки, с вкладок 1–4
+    // возвращает на «Обзор»; выход из приложения — только с основного экрана «Обзор».
+    BackHandler(
+        enabled = detailId != null || showAi || showAiSettings || showSchedule || showAbout ||
+            showTaper || showWatches || showBackup || tab != 0,
+    ) {
+        when {
+            detailId != null -> {
+                detailId = null
+                vm.closeActivity()
+            }
+            showAiSettings -> showAiSettings = false
+            showAi -> showAi = false
+            showSchedule -> showSchedule = false
+            showAbout -> showAbout = false
+            showTaper -> showTaper = false
+            showWatches -> showWatches = false
+            showBackup -> showBackup = false
+            tab != 0 -> tab = 0
+        }
+    }
 
     LaunchedEffect(vm.message) {
         val text = vm.message

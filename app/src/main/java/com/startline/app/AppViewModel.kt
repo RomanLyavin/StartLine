@@ -52,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
+import java.time.YearMonth
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = Repository(application)
@@ -134,6 +135,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var message by mutableStateOf<String?>(null)
         private set
+    /** Выбранный месяц и день календаря: сохраняются при переходе в тренировку и возврате назад. */
+    var calendarMonth by mutableStateOf(YearMonth.now())
+    var calendarSelected by mutableStateOf(LocalDate.now())
     var updateState by mutableStateOf<UpdateState>(UpdateState.Idle)
         private set
     var taperPlan by mutableStateOf<TaperPlan>(TaperEngine.plan(emptyList()))
@@ -854,16 +858,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             message = "Недостаточно данных для расчёта порогов"
             return
         }
+        // Бег и велосипед применяются раздельно: отсутствие данных по одному спорту
+        // не затирает его текущие пороги и не блокирует обновление второго.
         val updated = p.copy(
             thresholdPaceSec = e.paceSec ?: p.thresholdPaceSec,
             lthrRun = e.lthrRun ?: p.lthrRun,
+            ftpWatts = e.ftpWatts ?: p.ftpWatts,
+            lthrBike = e.lthrBike ?: p.lthrBike,
         )
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 repo.saveProfile(updated)
                 repo.generatePlan(u.id)
                 loadAllInternal(u)
-                message = "Пороги применены: темп ${Fmt.paceShort(updated.thresholdPaceSec)}, пульс ${updated.lthrRun ?: "—"}; план пересобран"
+                val parts = ArrayList<String>()
+                if (e.paceSec != null || e.lthrRun != null) {
+                    parts.add(
+                        "бег — темп ${updated.thresholdPaceSec?.let { Fmt.paceShort(it) } ?: "—"}, " +
+                            "пульс ${updated.lthrRun ?: "—"}"
+                    )
+                }
+                if (e.ftpWatts != null || e.lthrBike != null) {
+                    parts.add(
+                        "вело — FTP ${updated.ftpWatts?.let { "$it Вт" } ?: "—"}, " +
+                            "пульс ${updated.lthrBike ?: "—"}"
+                    )
+                }
+                message = "Пороги применены: ${parts.joinToString("; ")}; план пересобран"
             } catch (err: Exception) {
                 message = err.message ?: "Не удалось применить пороги"
             }
@@ -935,6 +956,70 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 message = "Старт удалён"
             } catch (e: Exception) {
                 message = e.message ?: "Не удалось удалить старт"
+            }
+        }
+    }
+
+    /** Включает/отключает тейпер для конкретного старта; план и экран «Тейпер» пересчитываются. */
+    fun setRaceTaperDisabled(id: Long, disabled: Boolean) {
+        val u = user ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repo.setRaceTaperDisabled(u.id, id, disabled)
+                repo.generatePlan(u.id)
+                loadAllInternal(u)
+                message = if (disabled) {
+                    "Тейпер для старта отключён: подводка не строится"
+                } else {
+                    "Тейпер для старта включён"
+                }
+            } catch (e: Exception) {
+                message = e.message ?: "Не удалось изменить настройку тейпера"
+            }
+        }
+    }
+
+    /** Сохраняет настраиваемые проценты объёма ступеней тейпера (4 значения: подводка 1–3 и стартовая неделя). */
+    fun saveTaperPcts(pcts: List<Int>) {
+        val u = user ?: return
+        val p = profile ?: return
+        val normalized = com.startline.app.data.parseTaperPcts(pcts.joinToString(","))
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repo.saveProfile(p.copy(taperPcts = com.startline.app.data.formatTaperPcts(normalized)))
+                loadAllInternal(u)
+                message = "Проценты тейпера сохранены: ${normalized.joinToString(", ")}%"
+            } catch (e: Exception) {
+                message = e.message ?: "Не удалось сохранить проценты тейпера"
+            }
+        }
+    }
+
+    /** Локальное удаление загруженной тренировки (скрывается и не возвращается синхронизацией). */
+    fun deleteActivity(activityId: String) {
+        val u = user ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repo.deleteActivity(u.id, activityId)
+                closeActivity()
+                loadAllInternal(u)
+                message = "Тренировка удалена в приложении (в intervals.icu не изменена)"
+            } catch (e: Exception) {
+                message = e.message ?: "Не удалось удалить тренировку"
+            }
+        }
+    }
+
+    /** Ручной RPE тренировки (1–10, null — вернуть значение из intervals.icu). */
+    fun setManualRpe(activityId: String, rpe: Int?) {
+        val u = user ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val warning = repo.setManualRpe(u.id, activityId, rpe)
+                loadAllInternal(u)
+                message = warning ?: if (rpe != null) "RPE $rpe сохранён" else "RPE сброшен к значению intervals.icu"
+            } catch (e: Exception) {
+                message = e.message ?: "Не удалось сохранить RPE"
             }
         }
     }
@@ -1184,8 +1269,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             (analysisError?.let { " ($it)" } ?: "") +
                             " — в расчёте порогов не участвует"
                     analysisError != null && summary == null ->
-                        "Тренировка включена в расчёты, но разбор не загрузился ($analysisError) — пока как ровный бег"
-                    else -> "Тренировка включена в расчёты как ровный бег (как гонка)"
+                        "Тренировка включена в расчёты, но разбор не загрузился ($analysisError) — пока как ровная (гонка)"
+                    else -> "Тренировка включена в расчёты как ровная (как гонка)"
                 }
             } catch (e: Exception) {
                 message = e.message ?: "Не удалось изменить участие в расчётах"
@@ -1333,7 +1418,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             analysis = a
             lastSyncAt = repo.lastSyncAt()
             athleteName = repo.athleteName()
-            taperPlan = TaperEngine.plan(r)
+            taperPlan = TaperEngine.plan(r, today, p.taperPercentages())
             watchConnections = connections
             refreshWatchErrors()
             diagnostics = repo.diagnostics()

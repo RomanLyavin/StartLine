@@ -169,4 +169,30 @@ class IntervalsClientHttpTest {
         assertEquals("Атлет", athlete.name)
         assertEquals(2, server.requestCount)
     }
+
+    @Test
+    fun updateActivityRpeSendsPutWithIcuRpe() {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"i1","icu_rpe":7}"""))
+        IntervalsClient("key", "0", baseUrl(), http).updateActivityRpe("i1", 7)
+        val request = server.takeRequest()
+        assertEquals("PUT", request.method)
+        assertTrue(request.path!!.endsWith("/api/v1/activity/i1"))
+        assertTrue(request.getHeader("Authorization")!!.startsWith("Basic "))
+        val body = org.json.JSONObject(request.body.readUtf8())
+        assertEquals(7, body.getInt("icu_rpe"))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun updateActivityRpeMapsNotFoundAndRejectsInvalidRange() {
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
+        val client = IntervalsClient("key", "0", baseUrl(), http)
+        val error = runCatching { client.updateActivityRpe("gone", 8) }.exceptionOrNull()
+        assertTrue(error is IntervalsException)
+        assertTrue(error!!.message!!.contains("не найдена"))
+        val invalid = runCatching { client.updateActivityRpe("i1", 11) }.exceptionOrNull()
+        assertTrue(invalid is IllegalArgumentException)
+        // PUT не повторяется автоматически (неидемпотентно по смыслу для счётчика запросов).
+        assertEquals(1, server.requestCount)
+    }
 }

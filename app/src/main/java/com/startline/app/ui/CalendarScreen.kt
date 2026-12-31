@@ -25,6 +25,8 @@ import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.TimerOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -64,8 +66,10 @@ import java.time.ZoneOffset
 @Composable
 fun CalendarScreen(vm: AppViewModel, onOpenActivity: (String) -> Unit = {}) {
     val today = LocalDate.now()
-    var month by remember { mutableStateOf(YearMonth.now()) }
-    var selected by remember { mutableStateOf(today) }
+    // Месяц и выбранный день живут в ViewModel: после открытия тренировки и возврата
+    // «назад» календарь остаётся на выбранном дне, а не сбрасывается на текущий месяц.
+    val month = vm.calendarMonth
+    val selected = vm.calendarSelected
     var showAdd by remember { mutableStateOf(false) }
     var detailWorkout by remember { mutableStateOf<Workout?>(null) }
 
@@ -94,7 +98,7 @@ fun CalendarScreen(vm: AppViewModel, onOpenActivity: (String) -> Unit = {}) {
 
         CardBox {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                IconButton(onClick = { month = month.minusMonths(1) }) {
+                IconButton(onClick = { vm.calendarMonth = month.minusMonths(1) }) {
                     Icon(Icons.Filled.ChevronLeft, "Предыдущий месяц", tint = TextSecondary)
                 }
                 Text(
@@ -104,11 +108,11 @@ fun CalendarScreen(vm: AppViewModel, onOpenActivity: (String) -> Unit = {}) {
                     color = TextPrimary,
                 )
                 if (month != YearMonth.now()) {
-                    TextButton(onClick = { month = YearMonth.now(); selected = today }) {
+                    TextButton(onClick = { vm.calendarMonth = YearMonth.now(); vm.calendarSelected = today }) {
                         Text("Сегодня", color = Lime, style = MaterialTheme.typography.labelSmall)
                     }
                 }
-                IconButton(onClick = { month = month.plusMonths(1) }) {
+                IconButton(onClick = { vm.calendarMonth = month.plusMonths(1) }) {
                     Icon(Icons.Filled.ChevronRight, "Следующий месяц", tint = TextSecondary)
                 }
             }
@@ -151,7 +155,7 @@ fun CalendarScreen(vm: AppViewModel, onOpenActivity: (String) -> Unit = {}) {
                                 hasBike = races.any { it.sport == Sport.BIKE } ||
                                     workouts.any { it.sport == Sport.BIKE } ||
                                     acts.any { it.sport == Sport.BIKE },
-                                onClick = { selected = date },
+                                onClick = { vm.calendarSelected = date },
                                 modifier = Modifier.weight(1f),
                             )
                         } else {
@@ -191,10 +195,27 @@ fun CalendarScreen(vm: AppViewModel, onOpenActivity: (String) -> Unit = {}) {
                             sport = race.sport,
                             dateText = Fmt.date(race.date),
                             priority = race.priority.key,
-                            extra = race.distanceKm?.let { "${Fmt.one(it)} км" },
+                            extra = listOfNotNull(
+                                race.distanceKm?.let { "${Fmt.one(it)} км" },
+                                if (race.taperDisabled) "тейпер отключён" else null,
+                            ).joinToString(" · ").ifBlank { null },
                             trailing = {
-                                IconButton(onClick = { vm.deleteRace(race.id) }, modifier = Modifier.size(30.dp)) {
-                                    Icon(Icons.Filled.Delete, "Удалить", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    // Тейпер для конкретного старта: включён / отключён вручную.
+                                    IconButton(
+                                        onClick = { vm.setRaceTaperDisabled(race.id, !race.taperDisabled) },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Icon(
+                                            if (race.taperDisabled) Icons.Filled.TimerOff else Icons.Filled.Timer,
+                                            if (race.taperDisabled) "Включить тейпер для старта" else "Отключить тейпер для старта",
+                                            tint = if (race.taperDisabled) Orange else Lime,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    IconButton(onClick = { vm.deleteRace(race.id) }, modifier = Modifier.size(30.dp)) {
+                                        Icon(Icons.Filled.Delete, "Удалить", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                    }
                                 }
                             },
                         )
@@ -383,8 +404,8 @@ fun CalendarScreen(vm: AppViewModel, onOpenActivity: (String) -> Unit = {}) {
                         notes = notes,
                     )
                 )
-                selected = date
-                month = YearMonth.from(date)
+                vm.calendarSelected = date
+                vm.calendarMonth = YearMonth.from(date)
                 showAdd = false
             },
         )

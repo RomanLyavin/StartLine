@@ -172,6 +172,140 @@ class ThresholdEstimatorTest {
         assertTrue(estimate.paceSec!! in 255..260)
     }
 
+    private fun bike(
+        name: String,
+        date: LocalDate,
+        movingSec: Int = 3600,
+        avgPower: Int? = null,
+        normPower: Int? = null,
+        avgHr: Int? = null,
+        rpe: Int? = null,
+        isRace: Boolean = false,
+        includeInCalc: Boolean = false,
+        intervals: ActivityIntervals? = null,
+    ) = Activity(
+        id = "bike-$name-${date.toEpochDay()}",
+        userId = 1,
+        sport = Sport.BIKE,
+        name = name,
+        date = date,
+        startLocal = "${date}T09:00:00",
+        startEpoch = 0L,
+        distanceM = 30_000.0,
+        movingSec = movingSec,
+        elapsedSec = movingSec,
+        load = 50.0,
+        avgHr = avgHr,
+        maxHr = null,
+        avgSpeed = null,
+        elevationM = null,
+        calories = null,
+        avgPower = avgPower,
+        normPower = normPower,
+        ctl = null,
+        atl = null,
+        isRace = isRace,
+        rpe = rpe,
+        intervals = intervals,
+        includeInCalc = includeInCalc,
+    )
+
+    @Test
+    fun bikeAndRunThresholdsAreEstimatedSeparately() {
+        val runRace = run(
+            name = "Гонка 10 км", date = today.minusDays(20), distanceKm = 10.0,
+            movingSec = 2500, avgHr = 170, isRace = true,
+        )
+        val bikeRace = bike(
+            name = "Вело разделка", date = today.minusDays(10),
+            movingSec = 3600, normPower = 250, avgHr = 160, isRace = true,
+        )
+        val estimate = ThresholdEstimator.estimate(listOf(runRace, bikeRace), today)
+        assertTrue(estimate.hasRunData)
+        assertTrue(estimate.hasBikeData)
+        // Бег считается только по беговой гонке.
+        assertEquals(255, estimate.paceSec)
+        assertEquals(168, estimate.lthrRun)
+        assertEquals(1, estimate.raceCount)
+        // Вело считается только по велогонке: час на 250 Вт → множитель 0.98 → FTP 245,
+        // пульс 60 мин → −2.
+        assertEquals(245, estimate.ftpWatts)
+        assertEquals(158, estimate.lthrBike)
+        assertEquals(1, estimate.bikeRaceCount)
+        assertTrue(estimate.ftpSummary!!.contains("FTP примерно 245 Вт"))
+        assertTrue(estimate.bikeHrSummary!!.contains("пульс ПАНО (вело)"))
+    }
+
+    @Test
+    fun bikeWithoutRunDataDoesNotInventRunThresholds() {
+        val bikeRace = bike(
+            name = "Критериум", date = today.minusDays(5),
+            movingSec = 1800, avgPower = 280, avgHr = 172, isRace = true,
+        )
+        val estimate = ThresholdEstimator.estimate(listOf(bikeRace), today)
+        assertTrue(estimate.hasBikeData)
+        assertFalse(estimate.hasRunData)
+        assertEquals(null, estimate.paceSec)
+        assertEquals(null, estimate.lthrRun)
+        assertEquals(null, estimate.paceSummary)
+        assertNotNull(estimate.ftpWatts)
+    }
+
+    @Test
+    fun manuallyIncludedBikeRideCountsForFtpAndHrByRpe() {
+        val steady = bike(
+            name = "Ровная вело 2 часа", date = today.minusDays(3),
+            movingSec = 5400, normPower = 230, avgHr = 150, rpe = 5, includeInCalc = true,
+        )
+        val estimate = ThresholdEstimator.estimate(listOf(steady), today)
+        assertEquals(1, estimate.bikeIncludedCount)
+        // 90 мин → множитель 1.00 → FTP 230 Вт; RPE 5–6 — средний пульс идёт как ПАНО напрямую.
+        assertEquals(230, estimate.ftpWatts)
+        assertEquals(150, estimate.lthrBike)
+        assertEquals(0, estimate.bikeRaceCount)
+    }
+
+    @Test
+    fun easyBikeRideWithLowRpeDoesNotLowerLthr() {
+        val easy = bike(
+            name = "Легкая вело", date = today, movingSec = 3600,
+            normPower = 180, avgHr = 125, rpe = 3, includeInCalc = true,
+        )
+        val estimate = ThresholdEstimator.estimate(listOf(easy), today)
+        // 60 мин → множитель 0.98: 180 × 0.98 = 176.4 → 176.
+        assertEquals(176, estimate.ftpWatts)
+        assertEquals(null, estimate.lthrBike)
+        assertEquals(null, estimate.bikeHrSummary)
+    }
+
+    @Test
+    fun bikeIntervalsUseWorkHrAndPower() {
+        val intervals = ActivityIntervals(
+            reps = 4, repSec = 300, paceSec = null, avgHr = 165,
+            warmupSec = 600, cooldownSec = 600, restCount = 3, restSec = 240, structured = true,
+        )
+        val quality = bike(
+            name = "Вело порог 4×5", date = today.minusDays(2), movingSec = 3600,
+            normPower = 260, avgHr = 140, rpe = 5, includeInCalc = true, intervals = intervals,
+        )
+        val estimate = ThresholdEstimator.estimate(listOf(quality), today)
+        assertEquals(1, estimate.bikeIntervalCount)
+        // 60 мин → множитель 0.98: 260 × 0.98 = 254.8 → 255.
+        assertEquals(255, estimate.ftpWatts)
+        assertEquals(165, estimate.lthrBike)
+    }
+
+    @Test
+    fun bikePowerToFtpAppliesDurationFactor() {
+        // 90 мин → 1.00; 30 мин → 0.95; 8 мин → 0.85; 5 ч → 0.85.
+        assertEquals(250.0, ThresholdEstimator.bikePowerToFtp(250.0, 5400)!!, 1e-9)
+        assertEquals(250.0 * 0.95, ThresholdEstimator.bikePowerToFtp(250.0, 1800)!!, 1e-9)
+        assertEquals(250.0 * 0.85, ThresholdEstimator.bikePowerToFtp(250.0, 480)!!, 1e-9)
+        assertEquals(250.0 * 0.85, ThresholdEstimator.bikePowerToFtp(250.0, 5 * 3600)!!, 1e-9)
+        assertEquals(null, ThresholdEstimator.bikePowerToFtp(0.0, 3600))
+        assertEquals(null, ThresholdEstimator.bikePowerToFtp(250.0, 300))
+    }
+
     @Test
     fun raceDistanceFactorsAtBoundaries() {
         assertEquals(240.0 * 1.055, ThresholdEstimator.raceToThresholdPace(240.0, 5.0), 1e-9)

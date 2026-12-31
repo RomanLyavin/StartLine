@@ -17,18 +17,33 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.startline.app.AppViewModel
+import com.startline.app.data.DEFAULT_TAPER_PCTS
 import com.startline.app.data.WatchConnection
 
 /** Экран подводки к соревнованию (тейпера). */
 @Composable
 fun TaperScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, onOpenCalendar: () -> Unit = {}) {
     val plan = vm.taperPlan
+    val profile = vm.profile
+    val customPcts = profile?.taperPercentages() ?: DEFAULT_TAPER_PCTS
+    // Поля процентов сбрасываются к сохранённым значениям после сохранения/восстановления настроек.
+    var pct1 by remember(profile?.taperPcts) { mutableStateOf(customPcts.getOrElse(0) { 80 }.toString()) }
+    var pct2 by remember(profile?.taperPcts) { mutableStateOf(customPcts.getOrElse(1) { 60 }.toString()) }
+    var pct3 by remember(profile?.taperPcts) { mutableStateOf(customPcts.getOrElse(2) { 40 }.toString()) }
+    var pct4 by remember(profile?.taperPcts) { mutableStateOf(customPcts.getOrElse(3) { 30 }.toString()) }
+    val pctInputs = listOf(pct1, pct2, pct3, pct4).map { it.toIntOrNull() }
+    val pctValid = pctInputs.all { it != null && it in 5..100 }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -65,6 +80,58 @@ fun TaperScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, onOpenCalendar: 
                 Spacer(Modifier.height(8.dp))
                 GhostButton("Открыть календарь стартов", onClick = onOpenCalendar)
             }
+        }
+        Spacer(Modifier.height(12.dp))
+        CardBox {
+            SectionLabel("Настройка тейпера")
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Проценты объёма ступеней подводки (от 5 до 100% обычного объёма). День старта всегда без " +
+                    "тренировочной нагрузки. Отключить тейпер для отдельного старта можно в календаре — " +
+                    "кнопкой с таймером в карточке старта.",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Field(
+                    "Подводка 1, %", pct1,
+                    { pct1 = it.filter { c -> c.isDigit() }.take(3) },
+                    Modifier.weight(1f), keyboardType = KeyboardType.Number,
+                )
+                Field(
+                    "Подводка 2, %", pct2,
+                    { pct2 = it.filter { c -> c.isDigit() }.take(3) },
+                    Modifier.weight(1f), keyboardType = KeyboardType.Number,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Field(
+                    "Подводка 3, %", pct3,
+                    { pct3 = it.filter { c -> c.isDigit() }.take(3) },
+                    Modifier.weight(1f), keyboardType = KeyboardType.Number,
+                )
+                Field(
+                    "Стартовая неделя, %", pct4,
+                    { pct4 = it.filter { c -> c.isDigit() }.take(3) },
+                    Modifier.weight(1f), keyboardType = KeyboardType.Number,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            if (!pctValid) {
+                Text(
+                    "Введите целые числа от 5 до 100 во все поля.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Orange,
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+            PrimaryButton(
+                "Сохранить проценты",
+                onClick = { if (pctValid) vm.saveTaperPcts(pctInputs.map { it!! }) },
+                enabled = pctValid,
+            )
         }
         Spacer(Modifier.height(20.dp))
         SectionLabel("Ступени подводки")

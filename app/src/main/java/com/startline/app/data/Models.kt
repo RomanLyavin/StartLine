@@ -90,7 +90,12 @@ data class Profile(
     val runDaysMask: Int = 0,
     /** Понедельник (epochDay), с которого отсчитываются блоки и волны разгрузок. */
     val waveAnchorEpochDay: Long = 0L,
+    /** Проценты объёма ступеней тейпера (через запятую): подводка 1, 2, 3 и стартовая неделя. */
+    val taperPcts: String = "80,60,40,30",
 ) {
+    /** Четыре процента объёма ступеней тейпера (значения 5..100; некорректные заменяются на стандартные). */
+    fun taperPercentages(): List<Int> = parseTaperPcts(taperPcts)
+
     val isFilled: Boolean
         get() = name.isNotBlank() && weightKg != null && hrMaxRun != null && hrRest != null &&
             lthrRun != null && lthrBike != null && thresholdPaceSec != null
@@ -138,7 +143,28 @@ data class Activity(
     val includeInCalc: Boolean = false,
     /** Тренировка на тренажёре/дорожке (поле trainer intervals.icu); не считается гонкой по названию. */
     val isTrainer: Boolean = false,
+    /** RPE задан вручную в приложении (хранится отдельно и имеет приоритет над значением из intervals.icu). */
+    val rpeManual: Boolean = false,
 )
+
+/** Стандартные проценты объёма ступеней тейпера: подводка 1, 2, 3 и стартовая неделя. */
+val DEFAULT_TAPER_PCTS: List<Int> = listOf(80, 60, 40, 30)
+
+/** Разбирает строку процентов тейпера; всегда возвращает 4 значения в диапазоне 5..100. */
+fun parseTaperPcts(raw: String?): List<Int> {
+    val parts = raw.orEmpty().split(",").map { it.trim().toIntOrNull() }
+    return DEFAULT_TAPER_PCTS.mapIndexed { index, fallback ->
+        val v = parts.getOrNull(index)
+        if (v != null && v in 5..100) v else fallback
+    }
+}
+
+/** Строка процентов тейпера для хранения в профиле. */
+fun formatTaperPcts(values: List<Int>): String =
+    DEFAULT_TAPER_PCTS.mapIndexed { index, fallback ->
+        val v = values.getOrNull(index)
+        if (v != null && v in 5..100) v else fallback
+    }.joinToString(",")
 
 /** GPS-точка трека (широта/долгота, градусы). */
 data class GeoPoint(val lat: Double, val lon: Double)
@@ -189,6 +215,8 @@ data class Race(
     val distanceKm: Double? = null,
     val targetSec: Int? = null,
     val notes: String = "",
+    /** Тейпер (подводка) для этого старта отключён вручную: не цель подводки и не создаёт недели подводки/специфики. */
+    val taperDisabled: Boolean = false,
 ) {
     fun daysLeft(today: LocalDate = LocalDate.now()): Long = ChronoUnit.DAYS.between(today, date)
 }

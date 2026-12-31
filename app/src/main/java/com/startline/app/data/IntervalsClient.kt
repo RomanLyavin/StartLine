@@ -1,7 +1,9 @@
 package com.startline.app.data
 
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -224,6 +226,55 @@ class IntervalsClient(
     private fun fetchActivityRaw(activityId: String): JSONObject? = runCatching {
         JSONObject(get("/api/v1/activity/${enc(activityId)}"))
     }.getOrNull()
+
+    /**
+     * Обновляет RPE (icu_rpe, 1–10) активности на intervals.icu: PUT /api/v1/activity/{id}.
+     * Активности Strava обновлять нельзя — сервер вернёт ошибку, её текст передаём пользователю.
+     */
+    fun updateActivityRpe(activityId: String, rpe: Int) {
+        require(rpe in 1..10) { "RPE должен быть от 1 до 10" }
+        val body = JSONObject().put("icu_rpe", rpe).toString()
+        put("/api/v1/activity/${enc(activityId)}", body)
+    }
+
+    private fun put(path: String, jsonBody: String): String {
+        val url = base + path
+        val request = Request.Builder()
+            .url(url)
+            .put(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+            .header("Authorization", auth)
+            .header("Accept", "application/json")
+            .build()
+        try {
+            http.newCall(request).execute().use { response ->
+                val code = response.code
+                val body = response.body?.string().orEmpty()
+                if (code !in 200..299) {
+                    val detail = runCatching { JSONObject(body).optString("error") }.getOrNull()
+                        ?.takeIf { it.isNotBlank() } ?: body.take(200)
+                    throw IntervalsException(
+                        when (code) {
+                            401, 403 -> "intervals.icu отклонил API-ключ (код $code). Проверьте ключ в профиле."
+                            404 -> "intervals.icu: активность не найдена (код 404)."
+                            429 -> "intervals.icu: слишком много запросов, попробуйте позже."
+                            else -> "intervals.icu вернул ошибку $code: $detail"
+                        }
+                    )
+                }
+                return body
+            }
+        } catch (e: IntervalsException) {
+            throw e
+        } catch (e: IOException) {
+            throw e
+        } catch (e: Exception) {
+            throw IOException("Нет связи с intervals.icu: ${e.message ?: "неизвестная ошибка"}", e)
+        }
+    }
+
+    private companion object {
+        val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    }
 
     private fun get(path: String): String {
         val url = base + path

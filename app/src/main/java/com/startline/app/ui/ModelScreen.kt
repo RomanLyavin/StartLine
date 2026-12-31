@@ -82,45 +82,116 @@ fun ModelScreen(vm: AppViewModel, onOpenProfile: () -> Unit) {
             Spacer(Modifier.height(6.dp))
             if (!estimate.hasData) {
                 Text(
-                    "Пока нет гонок или пороговых интервалов для расчёта. Отметьте гонку в карточке " +
-                        "тренировки или загрузите период с интервальными тренировками и RPE.",
+                    "Пока нет гонок или отмеченных тренировок для расчёта порогов. Отметьте гонку в карточке " +
+                        "тренировки или поставьте галочку «Учитывать в расчётах» у беговой/велотренировки.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
             } else {
-                if (estimate.paceSummary != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "Темп ПАНО",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextSecondary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Pill("≈ ${Fmt.paceShort(estimate.paceSec)} /км", Lime, solid = true)
-                    }
+                // ---------- бег ----------
+                Text("Бег", style = MaterialTheme.typography.titleMedium, color = Lime)
+                if (!estimate.hasRunData) {
                     Spacer(Modifier.height(4.dp))
-                    Text(estimate.paceSummary, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
-                }
-                if (estimate.hrSummary != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "Пульс ПАНО",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextSecondary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Pill("≈ ${estimate.lthrRun} уд/мин", Orange, solid = true)
+                    Text(
+                        "Нет беговых гонок или отмеченных беговых тренировок для расчёта темпа и пульса ПАНО.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                    )
+                } else {
+                    if (estimate.paceSummary != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Темп ПАНО",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Pill("≈ ${Fmt.paceShort(estimate.paceSec)} /км", Lime, solid = true)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(estimate.paceSummary, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(estimate.hrSummary, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                    if (estimate.hrSummary != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Пульс ПАНО (бег)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Pill("≈ ${estimate.lthrRun} уд/мин", Orange, solid = true)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(estimate.hrSummary, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Учтено (бег): гонок ${estimate.raceCount}, включённых интервальных ${estimate.intervalCount}, " +
+                            "включённых ровных ${estimate.includedCount}. Гонки пересчитываются к порогу по дистанции, " +
+                            "интервалы — по рабочим отрезкам и RPE; ровный бег из галочки «Учитывать в расчётах» " +
+                            "идёт как гонка с весом по RPE.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                    )
                 }
-                Spacer(Modifier.height(8.dp))
+
+                Spacer(Modifier.height(12.dp))
+
+                // ---------- велосипед ----------
+                Text("Велосипед", style = MaterialTheme.typography.titleMedium, color = Cyan)
+                if (!estimate.hasBikeData) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Нет велогонок или отмеченных велотренировок для расчёта FTP и пульса ПАНО (вело).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                    )
+                } else {
+                    if (estimate.ftpSummary != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "FTP",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Pill("≈ ${estimate.ftpWatts} Вт", Cyan, solid = true)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(estimate.ftpSummary, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                    }
+                    if (estimate.bikeHrSummary != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Пульс ПАНО (вело)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Pill("≈ ${estimate.lthrBike} уд/мин", Orange, solid = true)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(estimate.bikeHrSummary, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Учтено (вело): гонок ${estimate.bikeRaceCount}, включённых интервальных ${estimate.bikeIntervalCount}, " +
+                            "включённых ровных ${estimate.bikeIncludedCount}. FTP оценивается по средней или " +
+                            "нормализованной мощности с поправкой на длительность, пульс ПАНО (вело) — по пульсу; " +
+                            "при низком RPE пульс не учитывается.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    "Учтено: гонок ${estimate.raceCount}, включённых интервальных тренировок ${estimate.intervalCount}, " +
-                        "включённых ровных ${estimate.includedCount}. Свежие результаты весят больше; " +
-                        "гонки пересчитываются к порогу по дистанции, интервалы — по рабочим отрезкам " +
-                        "и RPE; ровный бег из галочки «Учитывать в расчётах» идёт как гонка с весом по RPE.",
+                    "Свежие результаты весят больше (затухание по возрасту). Бег и велосипед считаются раздельно " +
+                        "и применяются независимо: отсутствие данных по одному спорту не меняет его пороги.",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
                 )
@@ -131,7 +202,8 @@ fun ModelScreen(vm: AppViewModel, onOpenProfile: () -> Unit) {
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Сейчас в профиле: темп ${Fmt.paceShort(profile.thresholdPaceSec)} /км · пульс ${profile.lthrRun ?: "—"} уд/мин",
+                    "Сейчас в профиле: бег — темп ${Fmt.paceShort(profile.thresholdPaceSec)} /км · пульс ${profile.lthrRun ?: "—"} уд/мин; " +
+                        "вело — FTP ${profile.ftpWatts?.let { "$it Вт" } ?: "—"} · пульс ${profile.lthrBike ?: "—"} уд/мин",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
                 )

@@ -562,4 +562,44 @@ class PlanEngineTest {
         val b = PlanEngine.generate(p, FatigueState(ctl = 60.0), emptyList(), today, weeks = 2, feedback = ExecutionFeedback())
         assertEquals(a, b)
     }
+
+    @Test
+    fun highIntensityStaysOnItsDayWhenMondayIsNotARunDay() {
+        // Беговые дни: вт, чт, сб. highIntensityDay = вторник (2), длительная — суббота (6).
+        val mask = (1 shl 1) or (1 shl 3) or (1 shl 5)
+        val p = Profile(
+            userId = 1, runDaysMask = mask, longRunDay = 6, highIntensityDay = 2, strengthDay = 4,
+            periodization = "VOLUME_FIRST", loadWeeksBeforeUnload = 4,
+        )
+        val w0 = week(PlanEngine.generate(p, FatigueState(ctl = 60.0), emptyList(), today, weeks = 1), 0)
+        val tuesday = today.plusDays(1)
+        val thursday = today.plusDays(3)
+        val quality = setOf("vo2", "threshold", "tempo", "sweetspot", "bike_vo2")
+        val tueRuns = w0.filter { it.date == tuesday && it.sport == Sport.RUN }
+        assertTrue("во вторник должна быть качественная беговая: $tueRuns", tueRuns.any { it.type in quality })
+        val thuRuns = w0.filter { it.date == thursday && it.sport == Sport.RUN }
+        assertTrue("в четверг должен быть лёгкий бег: $thuRuns", thuRuns.any { it.type == "easy" })
+    }
+
+    @Test
+    fun raceWithDisabledTaperDoesNotCreateTaperWeeks() {
+        val p = Profile(
+            userId = 1, trainingDays = 5, longRunDay = 6, highIntensityDay = 2, strengthDay = 4,
+            periodization = "VOLUME_FIRST", loadWeeksBeforeUnload = 4,
+        )
+        // Гонка через 10 дней: без отключения тейпера неделя 0 — «Подводка».
+        val raceDate = today.plusDays(10)
+        val enabled = Race(
+            userId = 1, sport = Sport.RUN, name = "Полумарафон", date = raceDate,
+            priority = RacePriority.A,
+        )
+        val withTaper = week(PlanEngine.generate(p, FatigueState(ctl = 60.0), listOf(enabled), today, weeks = 2), 0)
+        assertTrue(withTaper.any { it.phase.contains("Подводка") })
+        val disabled = enabled.copy(taperDisabled = true)
+        val withoutPlan = PlanEngine.generate(p, FatigueState(ctl = 60.0), listOf(disabled), today, weeks = 2)
+        val withoutTaper = week(withoutPlan, 0)
+        assertFalse(withoutTaper.any { it.phase.contains("Подводка") || it.phase.contains("Стартовая") })
+        // Сама тренировка-старт в календаре остаётся (в неделе, где стоит дата старта).
+        assertTrue(withoutPlan.any { it.type == "race" && it.date == raceDate })
+    }
 }

@@ -9,7 +9,7 @@ import java.time.Instant
  */
 object SettingsBackup {
 
-    const val VERSION = 1
+    const val VERSION = 2
 
     /**
      * @param includeKeys включать ли API-ключи. По умолчанию НЕ включаются:
@@ -46,6 +46,7 @@ object SettingsBackup {
         root.put("bikeDaysMask", profile.bikeDaysMask)
         root.put("runDaysMask", profile.runDaysMask)
         root.put("waveAnchorEpochDay", profile.waveAnchorEpochDay)
+        root.put("taperPcts", formatTaperPcts(profile.taperPercentages()))
         if (includeKeys) {
             root.put("intervalsKey", profile.intervalsKey)
             root.put("aiKey", profile.aiKey)
@@ -106,6 +107,7 @@ object SettingsBackup {
             bikeDaysMask = (intOrNull("bikeDaysMask") ?: 0).coerceIn(0, 127),
             runDaysMask = (intOrNull("runDaysMask") ?: 0).coerceIn(0, 127),
             waveAnchorEpochDay = root.optLong("waveAnchorEpochDay", 0L).coerceAtLeast(0L),
+            taperPcts = formatTaperPcts(parseTaperPcts(root.optString("taperPcts"))),
         )
     }
 }

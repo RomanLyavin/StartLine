@@ -81,7 +81,7 @@ fun TrainingScheduleScreen(vm: AppViewModel, onBack: () -> Unit) {
             .padding(horizontal = 20.dp),
     ) {
         ScreenHeader(
-            title = "Расписание",
+            title = "Настройки тренировок",
             subtitle = "Периодизация, дни и количество тренировок",
             actions = {
                 GhostButton("Назад", onClick = onBack)
